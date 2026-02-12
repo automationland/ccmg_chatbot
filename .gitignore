@@ -42,12 +42,6 @@ ENV/
 qdrant_storage/
 *.snapshot
 
-# Data
-data/raw/*
-!data/raw/.gitkeep
-data/processed/*
-!data/processed/.gitkeep
-
 # Logs
 *.log
 logs/
