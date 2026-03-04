@@ -1,8 +1,8 @@
 """API routes for health check and status."""
 from fastapi import APIRouter
-from app.models.schemas import HealthResponse
-from qdrant.client import QdrantManager
-from config.settings import get_settings
+from app.models.data_models import HealthResponse
+from app.services.qdrant_service import QdrantManager
+from app.config.settings import get_settings
 from loguru import logger
 
 router = APIRouter(tags=["health"])
@@ -12,12 +12,12 @@ router = APIRouter(tags=["health"])
 async def health_check() -> HealthResponse:
     """
     Health check endpoint.
-    
+
     Returns:
         Health status of the service and dependencies
     """
     settings = get_settings()
-    
+
     # Check Qdrant connection
     try:
         qdrant = QdrantManager()
@@ -26,7 +26,7 @@ async def health_check() -> HealthResponse:
     except Exception as e:
         logger.error(f"Qdrant connection error: {e}")
         qdrant_status = "disconnected"
-    
+
     return HealthResponse(
         status="healthy",
         version=settings.app_version,

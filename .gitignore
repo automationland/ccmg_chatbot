@@ -53,3 +53,7 @@ htmlcov/
 
 # Jupyter Notebook
 .ipynb_checkpoints
+
+.agent
+
+data/

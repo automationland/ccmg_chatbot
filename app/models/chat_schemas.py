@@ -1,0 +1,25 @@
+"""Chat-specific Pydantic schemas for API requests and responses."""
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any
+
+
+class DocumentChunk(BaseModel):
+    """Model for a document chunk."""
+    id: str = Field(..., description="Document chunk ID")
+    content: str = Field(..., description="Document content")
+    score: float = Field(..., description="Relevance score")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Document metadata")
+
+
+class ChatRequest(BaseModel):
+    """Request model for chat endpoint."""
+    query: str = Field(..., description="User's question or query")
+    top_k: Optional[int] = Field(None, description="Number of relevant documents to retrieve")
+    filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters for search")
+
+
+class ChatResponse(BaseModel):
+    """Response model for chat endpoint."""
+    answer: str = Field(..., description="Generated answer")
+    sources: List[DocumentChunk] = Field(default_factory=list, description="Source documents used")
+    query: str = Field(..., description="Original query")
