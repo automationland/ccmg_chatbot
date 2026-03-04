@@ -43,7 +43,9 @@ class Settings(BaseSettings):
     port: int = 8000
 
     # Model Settings
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_model: str = "minhquan6203/paraphrase-vietnamese-law"
+    embedding_device: str = "cpu"         # "cuda" nếu có GPU
+    embedding_batch_size: int = 16
     chunk_size: int = 512
     chunk_overlap: int = 50
     top_k: int = 5

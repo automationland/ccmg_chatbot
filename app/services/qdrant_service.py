@@ -7,10 +7,11 @@ from qdrant_client.models import (
     PointStruct,
     Filter,
     FieldCondition,
-    MatchValue
+    MatchValue,
+    PayloadSchemaType
 )
-from sentence_transformers import SentenceTransformer
 from app.config.settings import get_settings, QDRANT_CONFIG
+from app.services.embedding_service import EmbeddingService
 from loguru import logger
 import uuid
 
@@ -19,7 +20,7 @@ class QdrantManager:
     """Manager for Qdrant vector database operations."""
 
     def __init__(self):
-        """Initialize Qdrant client and embedding model."""
+        """Initialize Qdrant client and embedding service."""
         self.settings = get_settings()
 
         # Load Qdrant connection info from QDRANT_CONFIG
@@ -28,7 +29,6 @@ class QdrantManager:
         self.collection_name = QDRANT_CONFIG.get("collection_name", "ccmg")
 
         try:
-            # Single client init with url + api_key (api_key=None is valid for local)
             self.client = QdrantClient(
                 url=self.url,
                 api_key=self.api_key,
@@ -39,77 +39,135 @@ class QdrantManager:
             logger.error(f"Failed to connect to Qdrant: {e}")
             raise e
 
-        # Initialize embedding model
-        self.embedding_model = SentenceTransformer(self.settings.embedding_model)
-        self.vector_size = self.embedding_model.get_sentence_embedding_dimension()
+        # Delegate embedding sang EmbeddingService (minhquan6203, 768-dim)
+        self._embedding_service: Optional[EmbeddingService] = None
 
-        # Ensure collection exists
-        self._ensure_collection()
+    @property
+    def embedding_service(self) -> EmbeddingService:
+        """Lazy load embedding service."""
+        if self._embedding_service is None:
+            self._embedding_service = EmbeddingService()
+        return self._embedding_service
 
-    def _ensure_collection(self):
+    @property
+    def vector_size(self) -> int:
+        """Vector dimension từ embedding model (768)."""
+        return self.embedding_service.dimension
+
+    def _ensure_collection(self, collection_name: Optional[str] = None):
         """Create collection if it doesn't exist."""
+        col = collection_name or self.collection_name
         collections = self.client.get_collections().collections
-        collection_names = [col.name for col in collections]
+        collection_names = [c.name for c in collections]
 
-        if self.collection_name not in collection_names:
-            logger.info(f"Creating collection: {self.collection_name}")
+        if col not in collection_names:
+            logger.info(f"Creating collection: {col} (dim={self.vector_size})")
             self.client.create_collection(
-                collection_name=self.collection_name,
+                collection_name=col,
                 vectors_config=VectorParams(
                     size=self.vector_size,
                     distance=Distance.COSINE
                 )
             )
-            logger.info(f"Collection {self.collection_name} created successfully")
+            logger.info(f"Collection {col} created successfully")
+
+    def _ensure_collection_on_init(self):
+        """Gọi sau khi embedding service đã load (lazy)."""
+        self._ensure_collection()
 
     def embed_text(self, text: str) -> List[float]:
-        """
-        Generate embedding for text.
-
-        Args:
-            text: Text to embed
-
-        Returns:
-            Embedding vector
-        """
-        return self.embedding_model.encode(text).tolist()
+        """Generate embedding for a single text."""
+        return self.embedding_service.encode_single(text)
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        """
-        Generate embeddings for multiple texts.
-
-        Args:
-            texts: List of texts to embed
-
-        Returns:
-            List of embedding vectors
-        """
-        embeddings = self.embedding_model.encode(texts)
-        return [emb.tolist() for emb in embeddings]
+        """Generate embeddings for multiple texts."""
+        return self.embedding_service.encode(texts)
 
     def index_documents(self, documents: List[Dict[str, Any]], batch_size: int = 100):
         """
-        Index documents into Qdrant.
+        Index documents into Qdrant (generic format).
 
         Args:
-            documents: List of document dicts with 'content' field
-            batch_size: Number of documents to index at once
+            documents: List of dicts with 'content' field
+            batch_size: Batch size for uploading
         """
+        self._ensure_collection()
         total = len(documents)
         logger.info(f"Indexing {total} documents...")
 
         for i in range(0, total, batch_size):
             batch = documents[i:i + batch_size]
-
-            # Extract texts and generate embeddings
             texts = [doc['content'] for doc in batch]
             embeddings = self.embed_batch(texts)
 
-            # Create points
             points = []
             for doc, embedding in zip(batch, embeddings):
                 point_id = str(uuid.uuid4())
-                payload = {k: v for k, v in doc.items()}
+                points.append(
+                    PointStruct(
+                        id=point_id,
+                        vector=embedding,
+                        payload=doc
+                    )
+                )
+
+            self.client.upsert(
+                collection_name=self.collection_name,
+                points=points
+            )
+            logger.info(f"Indexed {min(i + batch_size, total)}/{total} documents")
+
+    def index_law_chunks(
+        self,
+        chunks: List[Dict[str, Any]],
+        collection_name: Optional[str] = None,
+        batch_size: int = 50
+    ):
+        """
+        Index law chunks với metadata pháp điển đầy đủ.
+
+        Chunk format (từ law_chunker):
+            {
+                "id": "LDAT2024-D5-K2-a",
+                "content": "...",
+                "metadata": {
+                    "law_no": "...", "law_id": "...", "chapter": "...",
+                    "article_no": 5, "clause_no": 2, "point_letter": "a",
+                    "exact_citation": "Điều 5 khoản 2 điểm a."
+                }
+            }
+
+        Args:
+            chunks: Danh sách chunks từ law_chunker
+            collection_name: Collection đích (mặc định dùng settings)
+            batch_size: Batch size
+        """
+        col = collection_name or self.collection_name
+        self._ensure_collection(col)
+
+        # Tạo payload indexes cho metadata pháp điển
+        self._create_law_payload_indexes(col)
+
+        total = len(chunks)
+        logger.info(f"Indexing {total} law chunks into '{col}'...")
+
+        for i in range(0, total, batch_size):
+            batch = chunks[i:i + batch_size]
+            texts = [chunk['content'] for chunk in batch]
+            embeddings = self.embed_batch(texts)
+
+            points = []
+            for chunk, embedding in zip(batch, embeddings):
+                # Dùng chunk['id'] làm point_id nếu có, fallback UUID
+                raw_id = chunk.get('id', str(uuid.uuid4()))
+                point_id = str(uuid.uuid4())
+
+                # Payload = content + metadata + chunk_id gốc
+                payload = {
+                    'content': chunk['content'],
+                    'chunk_id': raw_id,
+                    **chunk.get('metadata', {})
+                }
 
                 points.append(
                     PointStruct(
@@ -119,13 +177,40 @@ class QdrantManager:
                     )
                 )
 
-            # Upload to Qdrant
-            self.client.upsert(
-                collection_name=self.collection_name,
-                points=points
-            )
+            self.client.upsert(collection_name=col, points=points)
+            logger.info(f"Indexed {min(i + batch_size, total)}/{total} law chunks")
 
-            logger.info(f"Indexed {min(i + batch_size, total)}/{total} documents")
+        logger.info(f"Law chunks indexed successfully into '{col}'")
+
+    def _create_law_payload_indexes(self, collection_name: str):
+        """Tạo payload indexes để tối ưu search theo metadata pháp điển."""
+        keyword_fields = ['law_id', 'law_no', 'law_title', 'chapter', 'section',
+                          'article_title', 'point_letter', 'exact_citation', 'signer']
+        integer_fields = ['article_no', 'clause_no', 'chapter_number']
+
+        existing = self.client.get_collection(collection_name).payload_schema or {}
+
+        for field in keyword_fields:
+            if field not in existing:
+                try:
+                    self.client.create_payload_index(
+                        collection_name=collection_name,
+                        field_name=field,
+                        field_schema=PayloadSchemaType.KEYWORD
+                    )
+                except Exception:
+                    pass  # Index đã tồn tại
+
+        for field in integer_fields:
+            if field not in existing:
+                try:
+                    self.client.create_payload_index(
+                        collection_name=collection_name,
+                        field_name=field,
+                        field_schema=PayloadSchemaType.INTEGER
+                    )
+                except Exception:
+                    pass  # Index đã tồn tại
 
     def search(
         self,
@@ -139,7 +224,7 @@ class QdrantManager:
         Args:
             query: Search query text
             top_k: Number of results to return
-            filter_conditions: Optional metadata filters
+            filter_conditions: Optional metadata filters (VD: {"law_id": "LDAT2024"})
 
         Returns:
             List of search results with content and metadata
@@ -147,22 +232,16 @@ class QdrantManager:
         if top_k is None:
             top_k = self.settings.top_k
 
-        # Generate query embedding
         query_vector = self.embed_text(query)
 
-        # Build filter if provided
         search_filter = None
         if filter_conditions:
             conditions = [
-                FieldCondition(
-                    key=key,
-                    match=MatchValue(value=value)
-                )
+                FieldCondition(key=key, match=MatchValue(value=value))
                 for key, value in filter_conditions.items()
             ]
             search_filter = Filter(must=conditions)
 
-        # Search
         results = self.client.search(
             collection_name=self.collection_name,
             query_vector=query_vector,
@@ -170,29 +249,28 @@ class QdrantManager:
             query_filter=search_filter
         )
 
-        # Format results
-        formatted_results = []
-        for result in results:
-            formatted_results.append({
+        return [
+            {
                 'id': result.id,
                 'score': result.score,
                 'content': result.payload.get('content', ''),
                 'metadata': {k: v for k, v in result.payload.items() if k != 'content'}
-            })
+            }
+            for result in results
+        ]
 
-        return formatted_results
-
-    def delete_collection(self):
+    def delete_collection(self, collection_name: Optional[str] = None):
         """Delete the collection."""
-        self.client.delete_collection(collection_name=self.collection_name)
-        logger.info(f"Collection {self.collection_name} deleted")
+        col = collection_name or self.collection_name
+        self.client.delete_collection(collection_name=col)
+        logger.info(f"Collection {col} deleted")
 
-    def get_collection_info(self) -> Dict[str, Any]:
+    def get_collection_info(self, collection_name: Optional[str] = None) -> Dict[str, Any]:
         """Get collection statistics."""
-        info = self.client.get_collection(collection_name=self.collection_name)
+        col = collection_name or self.collection_name
+        info = self.client.get_collection(collection_name=col)
         return {
-            'name': self.collection_name,
-            'vectors_count': info.vectors_count,
+            'name': col,
             'points_count': info.points_count,
-            'status': info.status
+            'status': str(info.status)
         }
