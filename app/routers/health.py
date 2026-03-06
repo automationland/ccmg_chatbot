@@ -1,6 +1,6 @@
 """API routes for health check and status."""
 from fastapi import APIRouter
-from app.models.data_models import HealthResponse
+from app.schemas.data import HealthResponse
 from app.services.qdrant_service import QdrantManager
 from app.config.settings import get_settings
 from app.core.logger import logger

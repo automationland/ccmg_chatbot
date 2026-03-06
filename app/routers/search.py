@@ -1,7 +1,7 @@
 """API routes for search operations."""
 from fastapi import APIRouter, HTTPException
-from app.models.data_models import SearchRequest, SearchResponse
-from app.models.chat_schemas import DocumentChunk
+from app.schemas.data import SearchRequest, SearchResponse
+from app.schemas.chat import DocumentChunk
 from app.services.qdrant_service import QdrantManager
 from app.core.logger import logger
 

@@ -5,7 +5,7 @@ import tempfile
 import os
 from pathlib import Path
 
-from app.models.data_models import IndexRequest, IndexResponse
+from app.schemas.data import IndexRequest, IndexResponse
 from app.services.qdrant_service import QdrantManager
 from app.services.law_chunker_service import LawChunkerService
 from scripts.text_processor import TextProcessor

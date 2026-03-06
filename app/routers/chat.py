@@ -1,6 +1,6 @@
 """API routes for chat and RAG operations."""
 from fastapi import APIRouter, HTTPException
-from app.models.chat_schemas import ChatRequest, ChatResponse, DocumentChunk
+from app.schemas.chat import ChatRequest, ChatResponse, DocumentChunk
 from app.services.rag_service import RAGService
 from app.core.logger import logger
 

@@ -1,10 +1,10 @@
 """App models package — re-exports all schemas."""
-from app.models.chat_schemas import (
+from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
     DocumentChunk,
 )
-from app.models.data_models import (
+from app.schemas.data import (
     SearchRequest,
     SearchResponse,
     HealthResponse,
