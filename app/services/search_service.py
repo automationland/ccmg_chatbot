@@ -1,0 +1,55 @@
+"""Search service — wraps QdrantManager and returns typed schema responses."""
+from functools import lru_cache
+
+from app.schemas.chat import DocumentChunk
+from app.schemas.data import SearchResponse
+from app.services.qdrant_service import QdrantManager
+from app.core.logger import logger
+from typing import Optional, Dict, Any
+
+
+class SearchService:
+    """Handles document retrieval and maps results to SearchResponse."""
+
+    def __init__(self):
+        self.qdrant = QdrantManager()
+
+    def search(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> SearchResponse:
+        """
+        Search for relevant documents and return a typed SearchResponse.
+
+        Args:
+            query: User's search query.
+            top_k: Max number of results to return.
+            filters: Optional metadata filters.
+
+        Returns:
+            SearchResponse with typed DocumentChunk list.
+        """
+        logger.info(f"Searching for: {query}")
+        raw = self.qdrant.search(
+            query=query,
+            top_k=top_k,
+            filter_conditions=filters,
+        )
+        chunks = [
+            DocumentChunk(
+                id=str(doc["id"]),
+                content=doc["content"],
+                score=doc["score"],
+                metadata=doc["metadata"],
+            )
+            for doc in raw
+        ]
+        return SearchResponse(query=query, results=chunks)
+
+
+@lru_cache(maxsize=1)
+def get_search_service() -> SearchService:
+    """Singleton SearchService — use as FastAPI dependency."""
+    return SearchService()

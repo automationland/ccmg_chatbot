@@ -1,7 +1,9 @@
-"""RAG service for retrieval and generation."""
+"""RAG service — retrieval-only search and full RAG chat."""
 from typing import List, Dict, Any, Optional
 from google import genai
 from app.services.qdrant_service import QdrantManager
+from app.schemas.chat import ChatResponse, DocumentChunk
+from app.schemas.data import SearchResponse
 from app.config.settings import get_settings
 from app.core.logger import logger
 
@@ -10,11 +12,9 @@ class RAGService:
     """Service for RAG operations combining retrieval and generation."""
 
     def __init__(self):
-        """Initialize RAG service."""
         self.settings = get_settings()
         self.qdrant = QdrantManager()
 
-        # Initialize Gemini client
         if self.settings.gemini_api_key:
             self.gemini_client = genai.Client(api_key=self.settings.gemini_api_key)
         else:
@@ -25,18 +25,18 @@ class RAGService:
         self,
         query: str,
         top_k: Optional[int] = None,
-        filters: Optional[Dict[str, Any]] = None
+        filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Retrieve relevant documents from Qdrant.
 
         Args:
-            query: User's query
-            top_k: Number of documents to retrieve
-            filters: Optional metadata filters
+            query: User's query.
+            top_k: Number of documents to retrieve.
+            filters: Optional metadata filters.
 
         Returns:
-            List of retrieved documents
+            List of raw document dicts.
         """
         logger.info(f"Retrieving documents for query: {query}")
         results = self.qdrant.search(
@@ -50,56 +50,49 @@ class RAGService:
     def generate_answer(
         self,
         query: str,
-        context_documents: List[Dict[str, Any]]
+        context_documents: List[Dict[str, Any]],
     ) -> str:
         """
         Generate answer using LLM based on retrieved context.
 
         Args:
-            query: User's query
-            context_documents: Retrieved context documents
+            query: User's query.
+            context_documents: Retrieved context documents.
 
         Returns:
-            Generated answer
+            Generated answer string.
         """
         if not self.gemini_client:
             return "LLM not configured. Please set GEMINI_API_KEY."
 
-        # Build context from documents
-        context_texts = []
-        for i, doc in enumerate(context_documents, 1):
-            context_texts.append(f"[Document {i}]\n{doc['content']}")
+        context = "\n\n".join(
+            f"[Document {i}]\n{doc['content']}"
+            for i, doc in enumerate(context_documents, 1)
+        )
+        system_instruction = (
+            "You are a helpful AI assistant. Answer the user's question based on the "
+            "provided context documents. If the answer cannot be found in the context, "
+            "say so clearly. Be concise and accurate."
+        )
+        user_prompt = (
+            f"Context documents:\n{context}\n\n"
+            f"User question: {query}\n\n"
+            "Please provide a clear and accurate answer based on the context provided above."
+        )
 
-        context = "\n\n".join(context_texts)
-
-        # Build prompt
-        system_instruction = """You are a helpful AI assistant. Answer the user's question based on the provided context documents.
-If the answer cannot be found in the context, say so clearly. Be concise and accurate."""
-
-        user_prompt = f"""Context documents:
-{context}
-
-User question: {query}
-
-Please provide a clear and accurate answer based on the context provided above."""
-
-        # Generate response
         try:
             logger.info("Generating answer with Gemini")
             response = self.gemini_client.models.generate_content(
                 model=self.settings.llm_model,
                 contents=user_prompt,
                 config={
-                    'temperature': self.settings.temperature,
-                    'max_output_tokens': self.settings.max_tokens,
-                    'system_instruction': system_instruction
-                }
+                    "temperature": self.settings.temperature,
+                    "max_output_tokens": self.settings.max_tokens,
+                    "system_instruction": system_instruction,
+                },
             )
-
-            answer = response.text
             logger.info("Answer generated successfully")
-            return answer
-
+            return response.text
         except Exception as e:
             logger.error(f"Error generating answer: {e}")
             return f"Error generating answer: {str(e)}"
@@ -108,28 +101,57 @@ Please provide a clear and accurate answer based on the context provided above."
         self,
         query: str,
         top_k: Optional[int] = None,
-        filters: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> ChatResponse:
         """
-        Perform RAG: retrieve documents and generate answer.
+        Full RAG pipeline: retrieve documents → generate answer.
 
         Args:
-            query: User's query
-            top_k: Number of documents to retrieve
-            filters: Optional metadata filters
+            query: User's query.
+            top_k: Number of documents to retrieve.
+            filters: Optional metadata filters.
 
         Returns:
-            Dict with answer and sources
+            Typed ChatResponse with answer and source DocumentChunks.
         """
-        # Retrieve relevant documents
-        documents = self.retrieve_documents(query, top_k, filters)
+        raw_docs = self.retrieve_documents(query, top_k, filters)
+        answer = self.generate_answer(query, raw_docs)
+        sources = [
+            DocumentChunk(
+                id=str(doc["id"]),
+                content=doc["content"],
+                score=doc["score"],
+                metadata=doc["metadata"],
+            )
+            for doc in raw_docs
+        ]
+        return ChatResponse(answer=answer, sources=sources, query=query)
 
-        # Generate answer
-        answer = self.generate_answer(query, documents)
+    def search(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> SearchResponse:
+        """
+        Retrieval-only: search documents without LLM generation.
 
-        # Format response
-        return {
-            "answer": answer,
-            "sources": documents,
-            "query": query
-        }
+        Args:
+            query: User's search query.
+            top_k: Max results to return.
+            filters: Optional metadata filters.
+
+        Returns:
+            Typed SearchResponse with DocumentChunk list.
+        """
+        raw_docs = self.retrieve_documents(query, top_k, filters)
+        chunks = [
+            DocumentChunk(
+                id=str(doc["id"]),
+                content=doc["content"],
+                score=doc["score"],
+                metadata=doc["metadata"],
+            )
+            for doc in raw_docs
+        ]
+        return SearchResponse(query=query, results=chunks)

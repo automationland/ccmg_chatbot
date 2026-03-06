@@ -1,44 +1,20 @@
 """API routes for health check and status."""
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
 from app.schemas.data import HealthResponse
-from app.services.qdrant_service import QdrantManager
-from app.config.settings import get_settings
-from app.core.logger import logger
+from app.services.health_service import HealthService
+from app.dependencies import get_health_service
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse)
-async def health_check() -> HealthResponse:
-    """
-    Health check endpoint.
-
-    Returns:
-        Health status of the service and dependencies
-    """
-    settings = get_settings()
-
-    # Check Qdrant connection
-    try:
-        qdrant = QdrantManager()
-        info = qdrant.get_collection_info()
-        qdrant_status = f"connected ({info['points_count']} documents)"
-    except Exception as e:
-        logger.error(f"Qdrant connection error: {e}")
-        qdrant_status = "disconnected"
-
-    return HealthResponse(
-        status="healthy",
-        version=settings.app_version,
-        qdrant_status=qdrant_status
-    )
+async def health_check(svc: HealthService = Depends(get_health_service)) -> HealthResponse:
+    """Health check endpoint — verifies service and dependency status."""
+    return svc.check()
 
 
 @router.get("/")
 async def root():
     """Root endpoint."""
-    return {
-        "message": "RAG Chatbot API",
-        "docs": "/docs",
-        "health": "/health"
-    }
+    return {"message": "RAG Chatbot API", "docs": "/docs", "health": "/health"}
