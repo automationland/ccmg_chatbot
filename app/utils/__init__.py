@@ -1,5 +1,5 @@
 """Utility functions and helpers."""
-from loguru import logger
+from app.core.logger import logger
 
 
 def format_file_size(size_bytes: int) -> str:

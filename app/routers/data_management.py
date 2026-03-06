@@ -10,7 +10,7 @@ from app.services.qdrant_service import QdrantManager
 from app.services.law_chunker_service import LawChunkerService
 from scripts.text_processor import TextProcessor
 from app.config.settings import get_settings
-from loguru import logger
+from app.core.logger import logger
 import json
 
 router = APIRouter(prefix="/data", tags=["data_management"])
@@ -108,7 +108,7 @@ async def chunk_law_document(
             verbose=True
         )
 
-        # Save parsed chunks to data/ folder
+        # Save parsed chunks to data/law_chunks folder
         data_dir = Path("data/law_chunks")
         data_dir.mkdir(exist_ok=True)
         # Handle special characters in filename

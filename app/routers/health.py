@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from app.models.data_models import HealthResponse
 from app.services.qdrant_service import QdrantManager
 from app.config.settings import get_settings
-from loguru import logger
+from app.core.logger import logger
 
 router = APIRouter(tags=["health"])
 

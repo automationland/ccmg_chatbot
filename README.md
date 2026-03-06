@@ -87,10 +87,12 @@ Gemini API key của bạn
 ```
 
 **Lấy Gemini API Key:**
+
 1. Truy cập https://aistudio.google.com/app/apikey
 2. Tạo API key mới
 3. Copy và paste vào file `.env...
-```
+
+````
 
 ### 4. Chạy Qdrant
 
@@ -98,7 +100,7 @@ Gemini API key của bạn
 
 ```bash
 docker run -p 6333:6333 qdrant/qdrant
-```
+````
 
 **Option B: Docker Compose**
 
@@ -144,9 +146,6 @@ python data/scripts/ingest_data.py
 
 ```bash
 # Chạy server
-python app/main.py
-
-# Hoặc sử dụng uvicorn trực tiếp
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
@@ -202,24 +201,28 @@ curl -X POST http://localhost:8000/index/ \
 
 ## 📚 API Endpoints
 
-| Endpoint | Method | Mô tả |
-|----------|--------|-------|
-| `/` | GET | Root endpoint |
-| `/health` | GET | Health check |
-| `/chat/` | POST | Chat với RAG |
-| `/search/` | POST | Tìm kiếm tài liệu |
+| Endpoint   | Method | Mô tả             |
+| ---------- | ------ | ----------------- |
+| `/`        | GET    | Root endpoint     |
+| `/health`  | GET    | Health check      |
+| `/chat/`   | POST   | Chat với RAG      |
+| `/search/` | POST   | Tìm kiếm tài liệu |
+
 Tất cả các tham số được load từ biến môi trường trong file `.env`:
 
 ### API Configuration
+
 - **GEMINI_API_KEY**: API key cho Google Gemini (bắt buộc)
 
-### Qdrant Configuration  
+### Qdrant Configuration
+
 - **QDRANT_HOST**: Địa chỉ Qdrant server (mặc định: localhost)
 - **QDRANT_PORT**: Port Qdrant (mặc định: 6333)
 - **QDRANT_API_KEY**: API key cho Qdrant Cloud (tùy chọn)
 - **QDRANT_COLLECTION_NAME**: Tên collection (mặc định: rag_documents)
 
 ### Application Settings
+
 - **APP_NAME**: Tên ứng dụng
 - **APP_VERSION**: Phiên bản
 - **DEBUG**: Debug mode (True/False)
@@ -227,6 +230,7 @@ Tất cả các tham số được load từ biến môi trường trong file `.
 - **PORT**: Port (mặc định: 8000)
 
 ### Model Settings
+
 - **EMBEDDING_MODEL**: Model embedding (mặc định: all-MiniLM-L6-v2)
 - **LLM_MODEL**: Gemini model (mặc định: gemini-2.0-flash-exp)
 - **CHUNK_SIZE**: Kích thước chunk văn bản (mặc định: 512)
@@ -236,6 +240,7 @@ Tất cả các tham số được load từ biến môi trường trong file `.
 - **TEMPERATURE**: Temperature cho LLM (mặc định: 0.7)
 
 ### Logging
+
 - **LOG_LEVEL**: Mức độ logging (INFO, DEBUG, WARNING, ERROR)I
 - **QDRANT_HOST/PORT**: Địa chỉ Qdrant server
 - **EMBEDDING_MODEL**: Model embedding (mặc định: all-MiniLM-L6-v2)
@@ -245,6 +250,7 @@ Tất cả các tham số được load từ biến môi trường trong file `.
 - Kiểm tra API key trong file `.env`
 - Kiểm tra quota API tại https://aistudio.google.com/
 - Đảm bảo model name đúng (gemini-2.0-flash-exp, gemini-1.5-pro, etc.)
+
 ## 🧪 Testing
 
 ```bash
@@ -254,8 +260,11 @@ pytest tests/
 # Với coverage
 pytest --cov=app tests/
 ```
+
 Google Gemini API](https://ai.google.dev/gemini-api/docs)
+
 - [Google GenAI Python SDK](https://github.com/googleapis/python-genai
+
 ## 📝 Quy trình phát triển
 
 1. **Thêm dữ liệu mới**: Đặt file vào `data/raw/`
@@ -266,14 +275,17 @@ Google Gemini API](https://ai.google.dev/gemini-api/docs)
 ## 🐛 Troubleshooting
 
 **Lỗi kết nối Qdrant:**
+
 - Kiểm tra Qdrant có đang chạy không: `docker ps`
 - Kiểm tra port 6333 có available không
 
 **Lỗi OpenAI API:**
+
 - Kiểm tra API key trong file `.env`
 - Kiểm tra quota API của bạn
 
 **Lỗi embedding model:**
+
 - Model sẽ tự động download lần đầu
 - Cần kết nối internet và dung lượng ổ đĩa
 

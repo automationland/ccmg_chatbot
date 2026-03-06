@@ -15,7 +15,7 @@ Usage:
 
 from typing import List
 from functools import lru_cache
-from loguru import logger
+from app.core.logger import logger
 from app.config.settings import get_settings
 
 

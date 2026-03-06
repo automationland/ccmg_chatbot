@@ -12,7 +12,7 @@ from qdrant_client.models import (
 )
 from app.config.settings import get_settings, QDRANT_CONFIG
 from app.services.embedding_service import EmbeddingService
-from loguru import logger
+from app.core.logger import logger
 import uuid
 
 

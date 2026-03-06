@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from app.models.data_models import SearchRequest, SearchResponse
 from app.models.chat_schemas import DocumentChunk
 from app.services.qdrant_service import QdrantManager
-from loguru import logger
+from app.core.logger import logger
 
 router = APIRouter(prefix="/search", tags=["search"])
 qdrant_manager = QdrantManager()

@@ -3,7 +3,7 @@ from typing import List, Dict, Any, Optional
 from google import genai
 from app.services.qdrant_service import QdrantManager
 from app.config.settings import get_settings
-from loguru import logger
+from app.core.logger import logger
 
 
 class RAGService:

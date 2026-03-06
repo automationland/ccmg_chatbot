@@ -8,7 +8,7 @@ Expose interface sạch để routers và scripts sử dụng:
 
 from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
-from loguru import logger
+from app.core.logger import logger
 
 from scripts.law.law_chunker import chunk_law_document
 from scripts.law.docx_reader import read_docx

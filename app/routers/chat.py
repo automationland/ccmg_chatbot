@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from app.models.chat_schemas import ChatRequest, ChatResponse, DocumentChunk
 from app.services.rag_service import RAGService
-from loguru import logger
+from app.core.logger import logger
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 rag_service = RAGService()
