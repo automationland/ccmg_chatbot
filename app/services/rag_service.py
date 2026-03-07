@@ -1,11 +1,11 @@
 """RAG service — retrieval-only search and full RAG chat."""
 from typing import List, Dict, Any, Optional
 from google import genai
-from app.services.qdrant_service import QdrantManager
 from app.schemas.chat import ChatResponse, DocumentChunk
 from app.schemas.data import SearchResponse
 from app.config.settings import get_settings
 from app.core.logger import logger
+from app.services.search_service import SearchService
 
 
 class RAGService:
@@ -13,7 +13,7 @@ class RAGService:
 
     def __init__(self):
         self.settings = get_settings()
-        self.qdrant = QdrantManager()
+        self.search_service = SearchService()
 
         if self.settings.gemini_api_key:
             self.gemini_client = genai.Client(api_key=self.settings.gemini_api_key)
@@ -39,11 +39,16 @@ class RAGService:
             List of raw document dicts.
         """
         logger.info(f"Retrieving documents for query: {query}")
-        results = self.qdrant.search(
-            query=query,
-            top_k=top_k,
-            filter_conditions=filters
-        )
+        typed_results = self.search_service.search(query=query, top_k=top_k, filters=filters)
+        results = [
+            {
+                "id": chunk.id,
+                "content": chunk.content,
+                "score": chunk.score,
+                "metadata": chunk.metadata,
+            }
+            for chunk in typed_results.results
+        ]
         logger.info(f"Retrieved {len(results)} documents")
         return results
 

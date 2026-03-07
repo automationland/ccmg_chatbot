@@ -10,7 +10,7 @@ from qdrant_client.models import (
     MatchValue,
     PayloadSchemaType
 )
-from app.config.settings import get_settings, QDRANT_CONFIG
+from app.config.settings import get_settings
 from app.services.embedding_service import EmbeddingService
 from app.core.logger import logger
 import uuid
@@ -23,10 +23,10 @@ class QdrantManager:
         """Initialize Qdrant client and embedding service."""
         self.settings = get_settings()
 
-        # Load Qdrant connection info from QDRANT_CONFIG
-        self.url = QDRANT_CONFIG.get("url")
-        self.api_key = QDRANT_CONFIG.get("api_key")
-        self.collection_name = QDRANT_CONFIG.get("collection_name", "ccmg")
+        # Load Qdrant connection info from Settings
+        self.url = self.settings.qdrant_url
+        self.api_key = self.settings.qdrant_api_key
+        self.collection_name = self.settings.QDRANT_COLLECTION
 
         try:
             self.client = QdrantClient(
@@ -236,27 +236,33 @@ class QdrantManager:
 
         search_filter = None
         if filter_conditions:
+            # MatchValue only accepts bool | int | str — skip nested dicts or None values
             conditions = [
                 FieldCondition(key=key, match=MatchValue(value=value))
                 for key, value in filter_conditions.items()
+                if isinstance(value, (bool, int, str))
             ]
-            search_filter = Filter(must=conditions)
+            if conditions:
+                search_filter = Filter(must=conditions)
+            else:
+                logger.warning(f"All filter values were non-scalar, skipping filters: {filter_conditions}")
 
-        results = self.client.search(
+        response = self.client.query_points(
             collection_name=self.collection_name,
-            query_vector=query_vector,
+            query=query_vector,
+            query_filter=search_filter,
             limit=top_k,
-            query_filter=search_filter
+            with_payload=True,
         )
 
         return [
             {
-                'id': result.id,
-                'score': result.score,
-                'content': result.payload.get('content', ''),
-                'metadata': {k: v for k, v in result.payload.items() if k != 'content'}
+                'id': str(point.id),
+                'score': point.score,
+                'content': point.payload.get('content', ''),
+                'metadata': {k: v for k, v in point.payload.items() if k != 'content'}
             }
-            for result in results
+            for point in response.points
         ]
 
     def delete_collection(self, collection_name: Optional[str] = None):

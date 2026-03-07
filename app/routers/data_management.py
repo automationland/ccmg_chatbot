@@ -12,6 +12,7 @@ from app.schemas.data import (
     LawDocumentForm,
 )
 from app.services.qdrant_service import QdrantManager
+from app.dependencies import get_qdrant, get_text_processor, get_law_ingest_service
 from app.services.law_ingest_service import LawIngestionService
 from app.config.settings import get_settings
 from app.core.logger import logger
@@ -21,26 +22,22 @@ router = APIRouter(prefix="/data", tags=["data_management"])
 settings = get_settings()
 
 
-def get_qdrant() -> QdrantManager:
-    return QdrantManager()
-
-
 # ==================== Generic Indexing ====================
 
 @router.post("/index", response_model=IndexResponse)
-async def index_documents(request: IndexRequest) -> IndexResponse:
+async def index_documents(
+    request: IndexRequest,
+    processor: TextProcessor = Depends(get_text_processor),
+    qdrant: QdrantManager = Depends(get_qdrant),
+) -> IndexResponse:
     """Index generic text documents into Qdrant (fixed-size chunking)."""
     try:
         logger.info(f"Received index request for {len(request.documents)} documents")
-        processor = TextProcessor(
-            chunk_size=settings.chunk_size,
-            chunk_overlap=settings.chunk_overlap,
-        )
         chunks = []
         for doc in request.documents:
             chunks.extend(processor.process_document(doc))
 
-        get_qdrant().index_documents(chunks)
+        qdrant.index_documents(chunks)
         return IndexResponse(status="success", indexed_count=len(chunks))
 
     except Exception as e:
@@ -69,6 +66,7 @@ def _remove_temp_file(path: str) -> None:
 async def chunk_law_document(
     file: UploadFile = File(..., description="Law document (.docx)"),
     form: LawDocumentForm = Depends(),
+    pipeline: LawIngestionService = Depends(get_law_ingest_service),
 ) -> ChunkLawResponse:
     """
     Upload a .docx law file → parse → return structured chunks.
@@ -83,7 +81,6 @@ async def chunk_law_document(
         content = await file.read()
         tmp_path = _save_temp_file(file, content)
 
-        pipeline = LawIngestionService()
         chunks, stats = pipeline.chunk(
             file_path=tmp_path,
             law_id=form.law_id,
@@ -95,7 +92,7 @@ async def chunk_law_document(
             signer=form.signer,
             verbose=True,
         )
-        saved_file = pipeline.save_chunks(chunks, form.law_id, output_dir="data/law_chunks")
+        saved_file = pipeline.save_chunks(chunks, form.law_id, output_dir=settings.law_chunks_dir)
 
         return ChunkLawResponse(
             status="success",
@@ -122,6 +119,7 @@ async def ingest_law_document(
     file: UploadFile = File(..., description="Law document (.docx)"),
     form: LawDocumentForm = Depends(),
     collection_name: Optional[str] = Form(None, description="Target Qdrant collection"),
+    pipeline: LawIngestionService = Depends(get_law_ingest_service),
 ) -> IngestLawResponse:
     """
     Full pipeline: Upload .docx → chunk → embed (768-dim) → upload to Qdrant.
@@ -133,8 +131,6 @@ async def ingest_law_document(
     try:
         content = await file.read()
         tmp_path = _save_temp_file(file, content)
-
-        pipeline = LawIngestionService()
 
         # Step 1: chunk
         chunks, stats = pipeline.chunk(
@@ -149,7 +145,7 @@ async def ingest_law_document(
         )
 
         # Step 1.5: persist chunks to disk
-        saved_file = pipeline.save_chunks(chunks, form.law_id, output_dir="data")
+        saved_file = pipeline.save_chunks(chunks, form.law_id, output_dir=settings.data_dir)
 
         # Step 2: embed + upload
         target_col, total_points = pipeline.upload(chunks, collection_name)

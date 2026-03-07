@@ -14,7 +14,11 @@ class DocumentChunk(BaseModel):
 class ChatRequest(BaseModel):
     """Request model for chat endpoint."""
     query: str = Field(..., description="User's question or query")
-    top_k: Optional[int] = Field(None, description="Number of relevant documents to retrieve")
+    session_id: Optional[str] = Field(
+        None,
+        description="Existing chat session ID. Leave empty to create a new session.",
+    )
+    top_k: int = Field(5, ge=1, le=20, description="Number of relevant documents to retrieve (default: 5)")
     filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters for search")
 
 
@@ -23,3 +27,4 @@ class ChatResponse(BaseModel):
     answer: str = Field(..., description="Generated answer")
     sources: List[DocumentChunk] = Field(default_factory=list, description="Source documents used")
     query: str = Field(..., description="Original query")
+    session_id: str = Field(..., description="Session ID for tracking history")

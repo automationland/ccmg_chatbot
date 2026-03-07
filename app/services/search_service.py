@@ -1,11 +1,12 @@
 """Search service — wraps QdrantManager and returns typed schema responses."""
 from functools import lru_cache
+from typing import Optional, Dict, Any
 
+from app.core.exceptions import ChatRetrievalError
 from app.schemas.chat import DocumentChunk
 from app.schemas.data import SearchResponse
 from app.services.qdrant_service import QdrantManager
 from app.core.logger import logger
-from typing import Optional, Dict, Any
 
 
 class SearchService:
@@ -31,22 +32,27 @@ class SearchService:
         Returns:
             SearchResponse with typed DocumentChunk list.
         """
-        logger.info(f"Searching for: {query}")
-        raw = self.qdrant.search(
-            query=query,
-            top_k=top_k,
-            filter_conditions=filters,
-        )
-        chunks = [
-            DocumentChunk(
-                id=str(doc["id"]),
-                content=doc["content"],
-                score=doc["score"],
-                metadata=doc["metadata"],
+        try:
+            logger.info(f"Searching for: {query}")
+            raw = self.qdrant.search(
+                query=query,
+                top_k=top_k,
+                filter_conditions=filters,
             )
-            for doc in raw
-        ]
-        return SearchResponse(query=query, results=chunks)
+            chunks = [
+                DocumentChunk(
+                    id=str(doc["id"]),
+                    content=doc["content"],
+                    score=doc["score"],
+                    metadata=doc["metadata"],
+                )
+                for doc in raw
+            ]
+            return SearchResponse(query=query, results=chunks)
+        except ChatRetrievalError:
+            raise
+        except Exception as exc:
+            raise ChatRetrievalError(f"Search service failed: {exc}") from exc
 
 
 @lru_cache(maxsize=1)
