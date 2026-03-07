@@ -22,9 +22,10 @@ class SearchResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     """Response model for health check."""
-    status: str = Field(..., description="Service status")
+    status: str = Field(..., description="Overall service status: healthy | degraded")
     version: str = Field(..., description="API version")
     qdrant_status: str = Field(..., description="Qdrant connection status")
+    mongodb_status: str = Field(..., description="MongoDB connection status")
 
 
 class IndexRequest(BaseModel):
