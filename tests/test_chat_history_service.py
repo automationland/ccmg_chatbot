@@ -16,8 +16,11 @@ class FakeRepo:
 
     def __init__(self):
         self._sessions: dict = {}
+        self._counter: int = 0
 
-    def create_session(self, session_id: str, title: str = "New Chat") -> dict:
+    def create_session(self, title: str = "New Chat") -> dict:
+        self._counter += 1
+        session_id = f"fakesession{self._counter:04d}"
         now = datetime.now(timezone.utc).isoformat()
         session = {"id": session_id, "title": title, "messages": [], "created_at": now, "updated_at": now}
         self._sessions[session_id] = session
@@ -118,7 +121,7 @@ def test_cleanup_empty_sessions(monkeypatch):
     service = _build_service(monkeypatch)
 
     empty = service.create_session(title="Empty")
-    active = service.ensure_session(None)
+    active = service.create_session(title="Active")
     service.add_message(active["id"], "user", "Hello")
 
     removed = service.cleanup_empty_sessions(exclude_session_id=active["id"])

@@ -6,21 +6,17 @@ from typing import Dict, List, Optional
 
 from app.config.settings import get_settings
 from app.core.logger import logger
-from app.repositories.mongodb_repository import MongoDBRepository, MONGODB_AVAILABLE
+from app.repositories.mongodb_repository import MongoDBRepository
 
 
 class ChatHistoryRepository:
     """
     Storage interface for chat sessions backed by MongoDB.
-    Raises RuntimeError on init if MongoDB is not configured or unavailable.
     Business logic lives in ChatHistoryService, not here.
     """
 
     def __init__(self):
         settings = get_settings()
-
-        if not MONGODB_AVAILABLE:
-            raise RuntimeError("pymongo is not installed. Run: pip install pymongo")
 
         if not settings.mongodb_url:
             raise RuntimeError("MONGODB_URL is not configured in settings.")
@@ -33,8 +29,8 @@ class ChatHistoryRepository:
         )
         logger.info("ChatHistoryRepository initialized with MongoDB.")
 
-    def create_session(self, session_id: str, title: str = "New Chat") -> Dict:
-        return self._mongo.create_session(session_id, title)
+    def create_session(self, title: str = "New Chat") -> Dict:
+        return self._mongo.create_session(title)
 
     def get_session(self, session_id: str) -> Optional[Dict]:
         return self._mongo.get_session(session_id)

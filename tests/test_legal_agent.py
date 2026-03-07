@@ -37,8 +37,10 @@ class _FakeRepo:
     def __init__(self):
         self._sessions: dict = {}
 
-    def create_session(self, session_id: str, title: str = "New Chat") -> dict:
+    def create_session(self, title: str = "New Chat") -> dict:
+        import uuid
         from datetime import datetime, timezone
+        session_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat()
         session = {"id": session_id, "title": title, "messages": [], "created_at": now, "updated_at": now}
         self._sessions[session_id] = session
