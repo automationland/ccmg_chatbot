@@ -1,309 +1,226 @@
-# RAG Chatbot Project
+# CCMG Chatbot - Trợ Lý Hỗ Trợ Ôn Thi Chứng Chỉ Hành Nghề Môi Giới Bất Động Sản
 
-Dự án RAG (Retrieval-Augmented Generation) Chatbot sử dụng FastAPI và Qdrant vector database.
+API Chatbot RAG xây dựng bằng FastAPI, Qdrant, MongoDB và Gemini. Dự án này phục vụ như một **trợ lý học tập thông minh**, giúp học viên ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản tra cứu kiến thức, giải thích thuật ngữ chuyên ngành và hiểu rõ các quy định pháp lý liên quan (Luật Đất đai, Luật Nhà ở, Luật Kinh doanh BĐS...).
 
-## 🚀 Tính năng
+Chatbot sử dụng chiến lược chunking đặc thù: tách tài liệu ôn thi và văn bản pháp luật theo cấu trúc logic `Chương > Mục > Điều > Khoản > Điểm` nhằm đảm bảo tính chính xác tuyệt đối khi truy xuất kiến thức cho học viên.
 
-- ✅ Xử lý và làm sạch dữ liệu tự động
-- ✅ Vector embeddings với Sentence Transformers
-- ✅ Lưu trữ và tìm kiếm vector với Qdrant
-- ✅ API RESTful với FastAPI
-- ✅ RAG (Retrieval-Augmented Generation) với Google Gemini
-- ✅ Tìm kiếm ngữ nghĩa (semantic search)
-- ✅ Hỗ trợ metadata filtering
-- ✅ Load toàn bộ cấu hình từ biến môi trường
+## Tính năng chính
 
-## 📁 Cấu trúc dự án
+- **Trợ lý học tập (LegalAgent):** Chat hỏi đáp chuyên môn, giải thích thuật ngữ, luật lệ chuyên ngành bất động sản hỗ trợ quá trình làm bài thi.
+- **Semantic Search:** Truy xuất nhanh, chính xác kiến thức ôn tập từ cơ sở dữ liệu Qdrant cho phân hệ Bài học và Từ điển thuật ngữ.
+- **Quản lý lịch sử học tập:** Lưu trữ phiên hỏi đáp của người dùng bằng MongoDB, giúp học viên dễ dàng xem lại mạch hội thoại ôn tập.
+- **Xử lý tài liệu học tập:** Upload tài liệu (`.docx` / `.doc`), phân mảnh (chunk) cấu trúc chuyên sâu và Ingest vào Vector DB.
+- **Quản lý Chunking thông minh:** Định danh `point_id` trên Qdrant được sinh ổn định từ `chunk_id` của tài liệu gốc, tránh tạo dữ liệu trùng lặp khi nạp lại thông tin bài học hay văn bản luật sửa đổi.
+- **Health check:** Giám sát trạng thái hoạt động của cả nền tảng Qdrant và MongoDB.
 
+## Cấu trúc dự án
+
+```text
+ccmg_chatbot/
+├── app/
+│   ├── agents/
+│   │   ├── legal_agent.py
+│   │   └── tools/
+│   ├── config/
+│   │   └── settings.py
+│   ├── core/
+│   │   ├── exceptions.py
+│   │   ├── lifespan.py
+│   │   └── logger.py
+│   ├── repositories/
+│   │   ├── chat_history_repo.py
+│   │   └── mongodb_repository.py
+│   ├── routers/
+│   │   ├── chat.py
+│   │   ├── data_management.py
+│   │   ├── health.py
+│   │   └── search.py
+│   ├── schemas/
+│   │   ├── chat.py
+│   │   └── data.py
+│   ├── services/
+│   │   ├── chat_history_service.py
+│   │   ├── embedding_service.py
+│   │   ├── health_service.py
+│   │   ├── law_ingest_service.py
+│   │   ├── qdrant_service.py
+│   │   ├── rag_service.py
+│   │   └── search_service.py
+│   ├── utils/
+│   │   ├── docx_reader.py
+│   │   └── law_chunker.py
+│   ├── dependencies.py
+│   └── main.py
+├── data/
+├── logs/
+├── tests/
+├── requirements.txt
+└── README.md
 ```
-CCMG_RAG/
-├── app/                        # Ứng dụng FastAPI
-│   ├── api/                    # API endpoints
-│   │   ├── chat.py            # Chat RAG endpoint
-│   │   ├── search.py          # Search endpoint
-│   │   ├── index.py           # Indexing endpoint
-│   │   └── health.py          # Health check
-│   ├── models/                # Pydantic models
-│   │   └── schemas.py         # Request/Response schemas
-│   ├── services/              # Business logic
-│   │   └── rag_service.py     # RAG service
-│   └── main.py                # FastAPI app
-├── data/                       # Dữ liệu
-│   ├── raw/                   # Dữ liệu thô
-│   ├── processed/             # Dữ liệu đã xử lý
-│   └── scripts/               # Scripts xử lý dữ liệu
-│       ├── data_loader.py     # Load dữ liệu
-│       ├── text_processor.py  # Xử lý text
-│       └── ingest_data.py     # Script ingest data
-├── qdrant/                     # Qdrant integration
-│   └── client.py              # Qdrant client manager
-├── config/                     # Configuration
-│   └── settings.py            # App settings
-├── utils/                      # Utilities
-├── tests/                      # Tests
-├── requirements.txt           # Python dependencies
-├── .env.example              # Environment variables template
-└── README.md                 # Documentation
 
-```
+## Luồng xử lý chính
 
-## 🛠️ Cài đặt
+1. Học viên gửi câu hỏi ôn tập tới endpoint `/chat/`.
+2. `LegalAgent` phân tích câu hỏi và quyết định việc gọi tool tìm kiếm để truy vấn các tài liệu ôn thi tương ứng.
+3. `SearchService` truy vấn Qdrant bằng embedding vector để trích xuất các chủ đề, quy định, bài học liên quan nhất.
+4. Agent tổng hợp cơ sở kiến thức, giải thích dễ hiểu, giúp học viên củng cố kiến thức trước các câu hỏi khó.
+5. Lịch sử hội thoại được tự động lưu vào MongoDB cho phiên học tương lai.
 
-### 1. Yêu cầu
+**Luồng nạp tài liệu (Ingest tài liệu giảng dạy/luật BĐS):**
 
-- Python 3.9+
-- Google Gemini API key
-- OpenAI API key (hoặc Anthropic)
+1. Quản trị viên upload tài liệu/luật qua chức năng `/data/chunk-law` hoặc `/data/ingest-law`.
+2. Hệ thống (`LawChunker`) tiến hành tách tự động file word theo trật tự logic của văn bản.
+3. Mỗi thành phần kiến thức được đánh dấu bởi mã `chunk_id` (Ví dụ: `LKDBDS2023-D61-K1` đại diện cho _Điều 61 Khoản 1 Luật Kinh doanh BĐS 2023_).
+4. `point_id` sinh ra từ `chunk_id` bảo đảm tính duy nhất của dữ liệu trên Qdrant nhằm phục vụ hệ thống truy vấn lâu dài.
 
-### 2. Clone và cài đặt dependencies
+## Yêu cầu nền tảng
+
+- Trong file requirements.txt đã khai báo đầy đủ các thư viện cần thiết
+
+## Hướng dẫn cài đặt
 
 ```bash
-# Clone repository
-cd CCMG_RAG
-
-# Tạo virtual environment
 python -m venv venv
+```
 
-# Activate virtual environment
-# macOS/Linux:
+**Môi trường Windows:**
+
+```bash
+venv\Scripts\activate
+```
+
+**Môi trường macOS/Linux:**
+
+```bash
 source venv/bin/activate
-# Windows:
-# venv\Scripts\activate
+```
 
-# Cài đặt dependencies
+**Cài đặt các thư viện cần thiết:**
+
+```bash
 pip install -r requirements.txt
 ```
 
-### 3. Cấu hình môi trường
+## Cấu hình biến môi trường (`.env`)
 
-```bash
-# Copy file .env.example
-cp .env.example .env
-Gemini API key của bạn
-# GEMINI_API_KEY=your_key_here
-# QDRANT_HOST=localhost
-# QDRANT_PORT=6333
-# ...
+Tạo file `.env` tại thư mục root và khai báo thông số bắt buộc:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key
+LLM_MODEL=gemini-2.5-flash
+
+QDRANT_URL=
+QDRANT_API_KEY=
+QDRANT_COLLECTION=ccmg
+
+MONGODB_URL=mongodb://localhost:27017
+MONGODB_DATABASE=ccmg_chatbot
+MONGODB_CHAT_COLLECTION=chat_sessions
+MONGODB_TIMEOUT_MS=5000
+
+APP_NAME=CCMG AI Chatbot
+APP_VERSION=1.0.0
+DEBUG=True
+HOST=0.0.0.0
+PORT=8000
+
+EMBEDDING_MODEL=minhquan6203/paraphrase-vietnamese-law
+EMBEDDING_DEVICE=cpu
+EMBEDDING_BATCH_SIZE=16
+TOP_K=5
+MAX_TOKENS=1000
+TEMPERATURE=0.7
+LOG_LEVEL=INFO
+LAW_CHUNK_NAMESPACE=12345678-1234-5678-1234-567812345678
 ```
 
-**Lấy Gemini API Key:**
+## Khởi chạy service
 
-1. Truy cập https://aistudio.google.com/app/apikey
-2. Tạo API key mới
-3. Copy và paste vào file `.env...
-
-````
-
-### 4. Chạy Qdrant
-
-**Option A: Docker (Khuyến nghị)**
+Sử dụng lệnh sau để khởi động Chatbot API ở môi trường dev:
 
 ```bash
-docker run -p 6333:6333 qdrant/qdrant
-````
-
-**Option B: Docker Compose**
-
-```bash
-# Tạo file docker-compose.yml
-cat > docker-compose.yml << EOF
-version: '3.8'
-services:
-  qdrant:
-    image: qdrant/qdrant
-    ports:
-      - "6333:6333"
-    volumes:
-      - ./qdrant_storage:/qdrant/storage
-EOF
-
-# Chạy
-docker-compose up -d
-```
-
-## 🚦 Sử dụng
-
-### 1. Chuẩn bị dữ liệu
-
-Đặt các file dữ liệu của bạn vào thư mục `data/raw/`:
-
-```bash
-# Ví dụ: thêm file text
-echo "Đây là nội dung tài liệu mẫu..." > data/raw/sample.txt
-
-# Hoặc file JSON
-echo '{"content": "Nội dung tài liệu...", "title": "Tiêu đề"}' > data/raw/sample.json
-```
-
-### 2. Ingest dữ liệu vào Qdrant
-
-```bash
-# Chạy script ingest data
-python data/scripts/ingest_data.py
-```
-
-### 3. Chạy API server
-
-```bash
-# Chạy server
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Server sẽ chạy tại: `http://localhost:8000`
+Sau khi khởi chạy thành công:
 
-API docs: `http://localhost:8000/docs`
+- API Service: `http://localhost:8000`
+- Swagger UI (Test API Interactive): `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
 
-### 4. Test API
+## Danh mục API endpoint
 
-**Health Check:**
+| Endpoint           | Method | Mô tả                                                                            |
+| ------------------ | ------ | -------------------------------------------------------------------------------- |
+| `/`                | GET    | Thông tin cơ bản và trạng thái của server                                        |
+| `/health`          | GET    | Kiểm tra sự ổn định kết nối tới Qdrant và MongoDB                                |
+| `/chat/`           | POST   | Gửi tin nhắn hỏi đáp, phục vụ trợ lý học tập                                     |
+| `/search/`         | POST   | Tìm kiếm từ khoá (Semantic Search) cho từ điển thuật ngữ/kiến thức BĐS           |
+| `/data/chunk-law`  | POST   | Upload file tài liệu (.docx), phân mảnh cấu trúc và trả về định dạng JSON        |
+| `/data/ingest-law` | POST   | Upload file tài liệu, extract, nhúng vector (embed) và tự động insert vào Qdrant |
+
+## Ví dụ gọi Call API thực tế
+
+### Kiểm tra sức khoẻ server (Health check)
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-**Search (tìm kiếm tài liệu):**
+### Tra cứu khái niệm / quy định ôn tập (Search)
 
 ```bash
 curl -X POST http://localhost:8000/search/ \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "câu hỏi của bạn",
-    "top_k": 5
+    "query": "điều kiện cấp chứng chỉ hành nghề môi giới bất động sản",
+    "top_k": 5,
+    "filters": {
+      "law_id": "LKDBDS2023"
+    }
   }'
 ```
 
-**Chat (RAG - trả lời câu hỏi):**
+### Hỏi đáp cùng Trợ lý học tập (Chatbot)
 
 ```bash
 curl -X POST http://localhost:8000/chat/ \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "câu hỏi của bạn",
+    "query": "Hành vi nào bị nghiêm cấm trong kinh doanh dịch vụ môi giới bất động sản?",
     "top_k": 5
   }'
 ```
 
-**Index (thêm tài liệu mới):**
+### Chunking (Phân mảnh) Tài liệu ôn thi
 
 ```bash
-curl -X POST http://localhost:8000/index/ \
-  -H "Content-Type: application/json" \
-  -d '{
-    "documents": [
-      {
-        "content": "Nội dung tài liệu...",
-        "title": "Tiêu đề",
-        "metadata": "optional"
-      }
-    ]
-  }'
+curl -X POST http://localhost:8000/data/chunk-law \
+  -F "file=@data/LKDBDS2023.docx" \
+  -F "law_id=LKDBDS2023" \
+  -F "law_no=29/2023/QH15" \
+  -F "law_title=Luật Kinh doanh Bất động sản 2023"
 ```
 
-## 📚 API Endpoints
-
-| Endpoint   | Method | Mô tả             |
-| ---------- | ------ | ----------------- |
-| `/`        | GET    | Root endpoint     |
-| `/health`  | GET    | Health check      |
-| `/chat/`   | POST   | Chat với RAG      |
-| `/search/` | POST   | Tìm kiếm tài liệu |
-
-Tất cả các tham số được load từ biến môi trường trong file `.env`:
-
-### API Configuration
-
-- **GEMINI_API_KEY**: API key cho Google Gemini (bắt buộc)
-
-### Qdrant Configuration
-
-- **QDRANT_HOST**: Địa chỉ Qdrant server (mặc định: localhost)
-- **QDRANT_PORT**: Port Qdrant (mặc định: 6333)
-- **QDRANT_API_KEY**: API key cho Qdrant Cloud (tùy chọn)
-- **QDRANT_COLLECTION_NAME**: Tên collection (mặc định: rag_documents)
-
-### Application Settings
-
-- **APP_NAME**: Tên ứng dụng
-- **APP_VERSION**: Phiên bản
-- **DEBUG**: Debug mode (True/False)
-- **HOST**: Host address (mặc định: 0.0.0.0)
-- **PORT**: Port (mặc định: 8000)
-
-### Model Settings
-
-- **EMBEDDING_MODEL**: Model embedding (mặc định: all-MiniLM-L6-v2)
-- **LLM_MODEL**: Gemini model (mặc định: gemini-2.0-flash-exp)
-- **CHUNK_SIZE**: Kích thước chunk văn bản (mặc định: 512)
-- **CHUNK_OVERLAP**: Độ overlap giữa chunks (mặc định: 50)
-- **TOP_K**: Số lượng tài liệu retrieve (mặc định: 5)
-- **MAX_TOKENS**: Số token tối đa cho response (mặc định: 1000)
-- **TEMPERATURE**: Temperature cho LLM (mặc định: 0.7)
-
-### Logging
-
-- **LOG_LEVEL**: Mức độ logging (INFO, DEBUG, WARNING, ERROR)I
-- **QDRANT_HOST/PORT**: Địa chỉ Qdrant server
-- **EMBEDDING_MODEL**: Model embedding (mặc định: all-MiniLM-L6-v2)
-- **LLM_MODEL**: LLM model (mặc định: gpt-3.5-turbo)
-- **CHUNK_SIZE**: Kích thước chunk văn bản
-- **CHGemini API:**
-- Kiểm tra API key trong file `.env`
-- Kiểm tra quota API tại https://aistudio.google.com/
-- Đảm bảo model name đúng (gemini-2.0-flash-exp, gemini-1.5-pro, etc.)
-
-## 🧪 Testing
+### Nạp dữ liệu kiến thức vào Vector DB (Ingest)
 
 ```bash
-# Chạy tests
+curl -X POST http://localhost:8000/data/ingest-law \
+  -F "file=@data/LKDBDS2023.docx" \
+  -F "law_id=LKDBDS2023" \
+  -F "law_no=29/2023/QH15" \
+  -F "law_title=Luật Kinh doanh Bất động sản 2023"
+```
+
+## Chạy kiểm thử (Unit Tests)
+
+```bash
 pytest tests/
-
-# Với coverage
-pytest --cov=app tests/
 ```
 
-Google Gemini API](https://ai.google.dev/gemini-api/docs)
+## Tài nguyên kỹ thuật Platform
 
-- [Google GenAI Python SDK](https://github.com/googleapis/python-genai
-
-## 📝 Quy trình phát triển
-
-1. **Thêm dữ liệu mới**: Đặt file vào `data/raw/`
-2. **Xử lý dữ liệu**: Chỉnh sửa `data/scripts/text_processor.py` nếu cần
-3. **Ingest**: Chạy `python data/scripts/ingest_data.py`
-4. **Test API**: Sử dụng `/docs` để test
-
-## 🐛 Troubleshooting
-
-**Lỗi kết nối Qdrant:**
-
-- Kiểm tra Qdrant có đang chạy không: `docker ps`
-- Kiểm tra port 6333 có available không
-
-**Lỗi OpenAI API:**
-
-- Kiểm tra API key trong file `.env`
-- Kiểm tra quota API của bạn
-
-**Lỗi embedding model:**
-
-- Model sẽ tự động download lần đầu
-- Cần kết nối internet và dung lượng ổ đĩa
-
-## 📖 Tài liệu thêm
-
-- [FastAPI Documentation](https://fastapi.tiangolo.com/)
-- [Qdrant Documentation](https://qdrant.tech/documentation/)
-- [Sentence Transformers](https://www.sbert.net/)
-- [OpenAI API](https://platform.openai.com/docs)
-
-## 📄 License
-
-MIT License
-
-## 👥 Đóng góp
-
-Mọi đóng góp đều được chào đón! Vui lòng tạo issue hoặc pull request.
-
----
-
-**Phát triển bởi CCMG Team** 🚀
+- [Nền tảng API cấp cao FastAPI](https://fastapi.tiangolo.com/)
+- [Môi trường Vector Query Qdrant](https://qdrant.tech/documentation/)
+- [Nền tảng NoSQL Document MongoDB](https://www.mongodb.com/docs/)
+- [Gemini Flash Multimodal AI](https://ai.google.dev/)
