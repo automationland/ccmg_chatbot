@@ -15,6 +15,8 @@ from app.services.embedding_service import EmbeddingService
 from app.core.logger import logger
 import uuid
 
+LAW_CHUNK_NAMESPACE = uuid.UUID(get_settings().LAW_CHUNK_NAMESPACE)
+
 
 class QdrantManager:
     """Manager for Qdrant vector database operations."""
@@ -82,6 +84,12 @@ class QdrantManager:
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
         """Generate embeddings for multiple texts."""
         return self.embedding_service.encode(texts)
+
+    def _build_law_point_id(self, chunk_id: Optional[str]) -> str:
+        """Build a stable UUID string from chunk_id for idempotent upserts."""
+        if not chunk_id:
+            return str(uuid.uuid4())
+        return str(uuid.uuid5(LAW_CHUNK_NAMESPACE, chunk_id))
 
     def index_documents(self, documents: List[Dict[str, Any]], batch_size: int = 100):
         """
@@ -158,9 +166,10 @@ class QdrantManager:
 
             points = []
             for chunk, embedding in zip(batch, embeddings):
-                # Dùng chunk['id'] làm point_id nếu có, fallback UUID
+                # Giữ chunk_id trong payload để phục vụ nghiệp vụ,
+                # nhưng dùng UUID ổn định từ chunk_id cho Qdrant point id.
                 raw_id = chunk.get('id', str(uuid.uuid4()))
-                point_id = str(uuid.uuid4())
+                point_id = self._build_law_point_id(raw_id)
 
                 # Payload = content + metadata + chunk_id gốc
                 payload = {

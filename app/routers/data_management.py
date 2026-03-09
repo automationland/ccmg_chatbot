@@ -7,42 +7,16 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 
 from app.schemas.data import (
-    IndexRequest, IndexResponse,
     ChunkLawResponse, IngestLawResponse,
     LawDocumentForm,
 )
-from app.services.qdrant_service import QdrantManager
-from app.dependencies import get_qdrant, get_text_processor, get_law_ingest_service
+from app.dependencies import get_law_ingest_service
 from app.services.law_ingest_service import LawIngestionService
 from app.config.settings import get_settings
 from app.core.logger import logger
-from app.utils.text_processor import TextProcessor
 
 router = APIRouter(prefix="/data", tags=["data_management"])
 settings = get_settings()
-
-
-# ==================== Generic Indexing ====================
-
-@router.post("/index", response_model=IndexResponse)
-async def index_documents(
-    request: IndexRequest,
-    processor: TextProcessor = Depends(get_text_processor),
-    qdrant: QdrantManager = Depends(get_qdrant),
-) -> IndexResponse:
-    """Index generic text documents into Qdrant (fixed-size chunking)."""
-    try:
-        logger.info(f"Received index request for {len(request.documents)} documents")
-        chunks = []
-        for doc in request.documents:
-            chunks.extend(processor.process_document(doc))
-
-        qdrant.index_documents(chunks)
-        return IndexResponse(status="success", indexed_count=len(chunks))
-
-    except Exception as e:
-        logger.error(f"Error in index endpoint: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ==================== Law Document Endpoints ====================

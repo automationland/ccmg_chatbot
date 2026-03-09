@@ -39,8 +39,6 @@ class Settings(BaseSettings):
     embedding_model: str = "minhquan6203/paraphrase-vietnamese-law"
     embedding_device: str = "cpu"
     embedding_batch_size: int = 16
-    chunk_size: int = 512
-    chunk_overlap: int = 50
     top_k: int = 5
     max_tokens: int = 1000
     temperature: float = 0.7
@@ -51,6 +49,8 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
+    
+    LAW_CHUNK_NAMESPACE: str = "12345678-1234-5678-1234-567812345678"
 
     # Tự động đọc file .env ở thư mục gốc và map vào các fields ở trên
     model_config = SettingsConfigDict(

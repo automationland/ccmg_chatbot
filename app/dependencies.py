@@ -17,8 +17,6 @@ from app.services.chat_history_service import ChatHistoryService
 from app.services.qdrant_service import QdrantManager
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
-from app.utils.text_processor import TextProcessor
-from app.config.settings import get_settings
 
 
 @lru_cache()
@@ -60,12 +58,3 @@ def get_law_ingest_service() -> LawIngestionService:
 def get_qdrant() -> QdrantManager:
     """Singleton QdrantManager."""
     return QdrantManager()
-
-
-def get_text_processor() -> TextProcessor:
-    """TextProcessor with dynamic settings."""
-    settings = get_settings()
-    return TextProcessor(
-        chunk_size=settings.chunk_size,
-        chunk_overlap=settings.chunk_overlap,
-    )

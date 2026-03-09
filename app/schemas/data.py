@@ -28,17 +28,6 @@ class HealthResponse(BaseModel):
     mongodb_status: str = Field(..., description="MongoDB connection status")
 
 
-class IndexRequest(BaseModel):
-    """Request model for indexing documents."""
-    documents: List[Dict[str, Any]] = Field(..., description="Documents to index")
-
-
-class IndexResponse(BaseModel):
-    """Response model for indexing."""
-    status: str = Field(..., description="Indexing status")
-    indexed_count: int = Field(..., description="Number of documents indexed")
-
-
 # ==================== Law Form DTO ====================
 
 @dataclass

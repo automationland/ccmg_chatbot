@@ -8,8 +8,6 @@ from app.schemas.data import (
     SearchRequest,
     SearchResponse,
     HealthResponse,
-    IndexRequest,
-    IndexResponse,
 )
 
 __all__ = [
@@ -19,6 +17,4 @@ __all__ = [
     'SearchRequest',
     'SearchResponse',
     'HealthResponse',
-    'IndexRequest',
-    'IndexResponse',
 ]
