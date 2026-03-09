@@ -289,3 +289,45 @@ class QdrantManager:
             'points_count': info.points_count,
             'status': str(info.status)
         }
+
+    def get_uploaded_laws_stats(self, collection_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Get statistics of uploaded laws grouped by law_title."""
+        col = collection_name or self.collection_name
+        
+        laws_stats = {}
+        offset = None
+        
+        try:
+            while True:
+                # scroll returns a tuple: (records, next_page_offset)
+                records, next_offset = self.client.scroll(
+                    collection_name=col,
+                    scroll_filter=None,
+                    limit=1000,
+                    with_payload=["law_title", "law_id"],
+                    with_vectors=False,
+                    offset=offset
+                )
+                
+                for record in records:
+                    payload = record.payload or {}
+                    law_title = payload.get("law_title", "Unknown")
+                    law_id = payload.get("law_id", "Unknown")
+                    
+                    if law_title not in laws_stats:
+                        laws_stats[law_title] = {
+                            "law_title": law_title,
+                            "law_id": law_id,
+                            "chunk_count": 0
+                        }
+                    laws_stats[law_title]["chunk_count"] += 1
+                    
+                if next_offset is None:
+                    break
+                offset = next_offset
+                
+            # Sort by law_title for consistent output
+            return sorted(list(laws_stats.values()), key=lambda x: x["law_title"])
+        except Exception as e:
+            logger.error(f"Failed to get uploaded laws stats from Qdrant: {e}")
+            return []

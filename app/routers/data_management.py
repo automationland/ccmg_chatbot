@@ -8,10 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 
 from app.schemas.data import (
     ChunkLawResponse, IngestLawResponse,
-    LawDocumentForm,
+    LawDocumentForm, UploadedLawsResponse,
 )
-from app.dependencies import get_law_ingest_service
+from app.dependencies import get_law_ingest_service, get_qdrant
 from app.services.law_ingest_service import LawIngestionService
+from app.services.qdrant_service import QdrantManager
 from app.config.settings import get_settings
 from app.core.logger import logger
 
@@ -143,3 +144,30 @@ async def ingest_law_document(
     finally:
         if tmp_path:
             _remove_temp_file(tmp_path)
+
+
+@router.get("/uploaded-laws", response_model=UploadedLawsResponse)
+async def get_uploaded_laws(
+    qdrant: QdrantManager = Depends(get_qdrant),
+    collection_name: Optional[str] = None
+) -> UploadedLawsResponse:
+    """
+    Get statistics of all laws uploaded to Qdrant grouped by law_title.
+    """
+    try:
+        col = collection_name or settings.QDRANT_COLLECTION
+        stats = qdrant.get_uploaded_laws_stats(collection_name=col)
+        
+        total_laws = len(stats)
+        total_chunks = sum(stat["chunk_count"] for stat in stats)
+        
+        return UploadedLawsResponse(
+            status="success",
+            total_laws=total_laws,
+            total_chunks=total_chunks,
+            collection_name=col,
+            laws=stats
+        )
+    except Exception as e:
+        logger.error(f"Error fetching uploaded laws from Qdrant: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

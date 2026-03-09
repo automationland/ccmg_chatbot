@@ -96,3 +96,19 @@ class IngestLawResponse(BaseModel):
     chunks_indexed: int = Field(..., description="Number of chunks uploaded to Qdrant")
     chunking_stats: Dict[str, Any] = Field(..., description="Chunking statistics")
     collection_total_points: Optional[int] = Field(None, description="Total points in collection after ingest")
+
+
+class UploadedLawStat(BaseModel):
+    """Statistics for a single uploaded law."""
+    law_title: str = Field(..., description="Full law title")
+    law_id: str = Field(..., description="Internal law identifier")
+    chunk_count: int = Field(..., description="Number of chunks for this law")
+
+
+class UploadedLawsResponse(BaseModel):
+    """Response model for tracking uploaded laws."""
+    status: str = Field(..., description="Operation status")
+    total_laws: int = Field(..., description="Total number of distinct laws")
+    total_chunks: int = Field(..., description="Total number of chunks across all laws")
+    collection_name: str = Field(..., description="Qdrant collection name")
+    laws: List[UploadedLawStat] = Field(..., description="List of uploaded laws statistics")
