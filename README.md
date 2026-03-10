@@ -142,6 +142,12 @@ Sử dụng lệnh sau để khởi động Chatbot API ở môi trường dev:
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
+Sử dụng lệnh này để chạy giao diện streamlit:
+
+```bash
+streamlit run ui/streamlit_app.py --server.port 8501
+```
+
 Sau khi khởi chạy thành công:
 
 - API Service: `http://localhost:8000`
