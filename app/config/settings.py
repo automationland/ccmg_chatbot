@@ -8,8 +8,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
+    # LLM Provider — đổi giá trị này để swap toàn bộ LLM:
+    #   "gemini"  → Google Gemini (mặc định)
+    #   "openai"  → OpenAI ChatGPT
+    #   "ollama"  → Ollama local model
+    llm_provider: str = "gemini"
+
     # API Keys
     gemini_api_key: str = ""
+    openai_api_key: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+
     llm_model: str = "gemini-2.5-flash"
 
     # Qdrant Configuration

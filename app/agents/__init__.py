@@ -19,5 +19,6 @@ User Request -> FastAPI Router -> Agent (receives prompt & history) -> Agent dec
 """
 
 from app.agents.legal_agent import LegalAgent, get_legal_agent
+from app.agents.llm_provider import build_llm
 
-__all__ = ["LegalAgent", "get_legal_agent"]
+__all__ = ["LegalAgent", "get_legal_agent", "build_llm"]
