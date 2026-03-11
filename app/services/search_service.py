@@ -1,6 +1,6 @@
 """Search service — wraps QdrantManager and returns typed schema responses."""
 from functools import lru_cache
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 from app.core.exceptions import ChatRetrievalError
 from app.schemas.chat import DocumentChunk
@@ -20,7 +20,10 @@ class SearchService:
         query: str,
         top_k: Optional[int] = None,
         filters: Optional[Dict[str, Any]] = None,
-        search_type: str = "hybrid"
+        search_type: str = "hybrid",
+        dense_candidates: Optional[int] = None,
+        sparse_candidates: Optional[int] = None,
+        rrf_candidates: Optional[int] = None,
     ) -> SearchResponse:
         """
         Search for relevant documents and return a typed SearchResponse.
@@ -29,6 +32,10 @@ class SearchService:
             query: User's search query.
             top_k: Max number of results to return.
             filters: Optional metadata filters.
+            search_type: Strategy – hybrid | dense | sparse | colbert
+            dense_candidates: Stage-1 dense pool size (hybrid only)
+            sparse_candidates: Stage-1 sparse pool size (hybrid only)
+            rrf_candidates: Stage-2 RRF output size (hybrid only)
 
         Returns:
             SearchResponse with typed DocumentChunk list.
@@ -39,7 +46,10 @@ class SearchService:
                 query=query,
                 top_k=top_k,
                 filter_conditions=filters,
-                search_type=search_type
+                search_type=search_type,
+                dense_candidates=dense_candidates,
+                sparse_candidates=sparse_candidates,
+                rrf_candidates=rrf_candidates,
             )
             chunks = [
                 DocumentChunk(

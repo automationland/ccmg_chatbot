@@ -13,6 +13,9 @@ class SearchRequest(BaseModel):
     top_k: Optional[int] = Field(None, description="Number of results to return")
     filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters")
     search_type: Optional[str] = Field("hybrid", description="Search strategy (hybrid, dense, sparse, colbert)")
+    dense_candidates: Optional[int] = Field(None, description="Dense retrieval candidates (hybrid only, default from settings)")
+    sparse_candidates: Optional[int] = Field(None, description="Sparse retrieval candidates (hybrid only, default from settings)")
+    rrf_candidates: Optional[int] = Field(None, description="RRF fusion candidates before ColBERT rerank (hybrid only, default from settings)")
 
 
 class SearchResponse(BaseModel):

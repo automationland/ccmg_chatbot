@@ -57,6 +57,16 @@ class Settings(BaseSettings):
     colbert_vector_name: str = "colbertv2.0"
     sparse_model: str = "Qdrant/bm25"
     colbert_model: str = "colbert-ir/colbertv2.0"
+
+    # Multi-stage hybrid pipeline:
+    # Stage 1 - parallel dense + sparse retrieval candidates
+    hybrid_dense_candidates: int = 20
+    hybrid_sparse_candidates: int = 20
+    # Stage 2 - RRF fusion result (input to ColBERT reranker)
+    hybrid_rrf_candidates: int = 15
+    # Stage 3 - ColBERT reranks → final top_k (uses settings.top_k)
+
+    # Legacy multiplier kept for single-stage fallback modes
     hybrid_prefetch_limit_multiplier: int = 3
     top_k: int = 5
     max_tokens: int = 1000

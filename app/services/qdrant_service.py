@@ -410,15 +410,22 @@ class QdrantManager:
         query: str,
         top_k: Optional[int] = None,
         filter_conditions: Optional[Dict[str, Any]] = None,
-        search_type: str = "hybrid"
+        search_type: str = "hybrid",
+        dense_candidates: Optional[int] = None,
+        sparse_candidates: Optional[int] = None,
+        rrf_candidates: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for similar documents.
 
         Args:
             query: Search query text
-            top_k: Number of results to return
+            top_k: Final results to return
             filter_conditions: Optional metadata filters (VD: {"law_id": "LDAT2024"})
+            search_type: Strategy – hybrid | dense | sparse | colbert
+            dense_candidates: Stage-1 dense retrieval pool (hybrid only; default from settings)
+            sparse_candidates: Stage-1 sparse retrieval pool (hybrid only; default from settings)
+            rrf_candidates: Stage-2 RRF output passed to ColBERT (hybrid only; default from settings)
 
         Returns:
             List of search results with content and metadata
@@ -426,8 +433,17 @@ class QdrantManager:
         if top_k is None:
             top_k = self.settings.top_k
 
+        # Resolve pipeline sizes – caller overrides settings; fall back to settings defaults
+        n_dense = dense_candidates if dense_candidates is not None else self.settings.hybrid_dense_candidates
+        n_sparse = sparse_candidates if sparse_candidates is not None else self.settings.hybrid_sparse_candidates
+        n_rrf = rrf_candidates if rrf_candidates is not None else self.settings.hybrid_rrf_candidates
+
+        # Guard: rrf pool must be >= top_k so we always have enough candidates
+        n_rrf = max(n_rrf, top_k)
+
         # Determine which vectors to use based on search_type
-        use_dense, use_sparse, use_colbert = self._resolve_enabled_vectors(search_type)
+        normalized_type = self._normalize_search_type(search_type)
+        use_dense, use_sparse, use_colbert = self._resolve_enabled_vectors(normalized_type)
 
         dense_query_vector = self.embed_text(query) if use_dense else None
 
@@ -444,58 +460,141 @@ class QdrantManager:
             else:
                 logger.warning(f"All filter values were non-scalar, skipping filters: {filter_conditions}")
 
-        prefetch_queries: List[Prefetch] = []
-        prefetch_limit = self._hybrid_prefetch_limit(top_k)
+        # ── Multi-stage hybrid pipeline ───────────────────────────────────────
+        # hybrid:
+        #   Stage 1 – dense(N) + sparse(N) prefetch in parallel
+        #   Stage 2 – RRF fusion → rrf_candidates (deduplication + ranking)
+        #   Stage 3 – ColBERT rerank → final top_k
+        #
+        # dense / sparse / colbert – single-stage shortcut modes
+        # ─────────────────────────────────────────────────────────────────────
 
-        if use_dense and dense_query_vector is not None:
-            prefetch_queries.append(
-                Prefetch(
-                    query=dense_query_vector,
-                    using=self.settings.dense_vector_name,
-                    limit=prefetch_limit,
+        if normalized_type == "hybrid":
+            # Determine which sub-stages are actually enabled
+            has_dense = use_dense and dense_query_vector is not None
+            has_sparse = use_sparse
+            has_colbert = use_colbert
+
+            if not has_dense and not has_sparse:
+                raise ValueError(
+                    "Hybrid search requires at least dense or sparse vectors to be enabled."
                 )
-            )
 
-        if use_sparse:
-            sparse_query = self._embed_sparse_batch([query])[0]
-            prefetch_queries.append(
-                Prefetch(
-                    query=SparseVector(
-                        indices=sparse_query["indices"],
-                        values=sparse_query["values"],
-                    ),
-                    using=self.settings.sparse_vector_name,
-                    limit=prefetch_limit,
+            # Stage 1 – build parallel retrieval prefetches
+            stage1_prefetches: List[Prefetch] = []
+
+            if has_dense:
+                stage1_prefetches.append(
+                    Prefetch(
+                        query=dense_query_vector,
+                        using=self.settings.dense_vector_name,
+                        limit=n_dense,
+                    )
                 )
-            )
 
-        if use_colbert:
-            colbert_query = self._embed_colbert_batch([query])[0]
-            prefetch_queries.append(
-                Prefetch(
-                    query=colbert_query,
-                    using=self.settings.colbert_vector_name,
-                    limit=prefetch_limit,
+            if has_sparse:
+                sparse_query = self._embed_sparse_batch([query])[0]
+                stage1_prefetches.append(
+                    Prefetch(
+                        query=SparseVector(
+                            indices=sparse_query["indices"],
+                            values=sparse_query["values"],
+                        ),
+                        using=self.settings.sparse_vector_name,
+                        limit=n_sparse,
+                    )
                 )
-            )
 
-        if not prefetch_queries:
-            raise ValueError("No query vector available. Enable at least one vector type in settings.")
+            if has_colbert and len(stage1_prefetches) >= 1:
+                # Stage 2+3 – nested: RRF over stage1 → ColBERT rerank
+                colbert_query = self._embed_colbert_batch([query])[0]
 
-        if len(prefetch_queries) == 1:
+                if len(stage1_prefetches) == 1:
+                    # Only one retriever, skip RRF, feed directly to ColBERT
+                    response = self.client.query_points(
+                        collection_name=self.collection_name,
+                        prefetch=stage1_prefetches,
+                        query=colbert_query,
+                        using=self.settings.colbert_vector_name,
+                        query_filter=search_filter,
+                        limit=top_k,
+                        with_payload=True,
+                    )
+                else:
+                    # Stage 2: RRF fusion as inner prefetch, then ColBERT rerank
+                    response = self.client.query_points(
+                        collection_name=self.collection_name,
+                        prefetch=[
+                            Prefetch(
+                                prefetch=stage1_prefetches,
+                                query=FusionQuery(fusion=Fusion.RRF),
+                                limit=n_rrf,
+                            )
+                        ],
+                        query=colbert_query,
+                        using=self.settings.colbert_vector_name,
+                        query_filter=search_filter,
+                        limit=top_k,
+                        with_payload=True,
+                    )
+            elif len(stage1_prefetches) >= 2:
+                # ColBERT disabled → stage1 + RRF only
+                response = self.client.query_points(
+                    collection_name=self.collection_name,
+                    prefetch=stage1_prefetches,
+                    query=FusionQuery(fusion=Fusion.RRF),
+                    query_filter=search_filter,
+                    limit=top_k,
+                    with_payload=True,
+                )
+            else:
+                # Single retriever, no ColBERT → direct query
+                pf = stage1_prefetches[0]
+                response = self.client.query_points(
+                    collection_name=self.collection_name,
+                    query=pf.query,
+                    using=pf.using,
+                    query_filter=search_filter,
+                    limit=top_k,
+                    with_payload=True,
+                )
+
+        elif normalized_type == "dense":
+            if not use_dense or dense_query_vector is None:
+                raise ValueError("Dense search is disabled in settings.")
             response = self.client.query_points(
                 collection_name=self.collection_name,
-                query=prefetch_queries[0].query,
-                using=prefetch_queries[0].using,
+                query=dense_query_vector,
+                using=self.settings.dense_vector_name,
                 query_filter=search_filter,
                 limit=top_k,
                 with_payload=True,
             )
-        else:
+
+        elif normalized_type == "sparse":
+            if not use_sparse:
+                raise ValueError("Sparse search is disabled in settings.")
+            sparse_query = self._embed_sparse_batch([query])[0]
             response = self.client.query_points(
                 collection_name=self.collection_name,
-                prefetch=prefetch_queries,
-                query=FusionQuery(fusion=Fusion.RRF),
+                query=SparseVector(
+                    indices=sparse_query["indices"],
+                    values=sparse_query["values"],
+                ),
+                using=self.settings.sparse_vector_name,
+                query_filter=search_filter,
+                limit=top_k,
+                with_payload=True,
+            )
+
+        else:  # colbert
+            if not use_colbert:
+                raise ValueError("ColBERT search is disabled in settings.")
+            colbert_query = self._embed_colbert_batch([query])[0]
+            response = self.client.query_points(
+                collection_name=self.collection_name,
+                query=colbert_query,
+                using=self.settings.colbert_vector_name,
                 query_filter=search_filter,
                 limit=top_k,
                 with_payload=True,

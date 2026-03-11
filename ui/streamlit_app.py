@@ -6,6 +6,7 @@ import json
 import uuid
 import io
 import docx
+import time
 
 # ==========================================
 # Application Configuration
@@ -271,25 +272,61 @@ elif page == "Search Documents":
                 "Search Strategy",
                 options=["hybrid", "dense", "sparse", "colbert"],
                 format_func=lambda x: {
-                    "hybrid": "Hybrid (All vectors + RRF)",
+                    "hybrid": "Hybrid (Dense→RRF→ColBERT)",
                     "dense": "Dense Vector (Semantic)",
                     "sparse": "Sparse Vector (BM25)",
                     "colbert": "ColBERT (Late Interaction)"
                 }[x]
             )
-            
+
+        # Advanced hybrid pipeline controls (only relevant for hybrid mode)
+        with st.expander("⚙️ Advanced Pipeline Config (Hybrid only)", expanded=False):
+            adv_col1, adv_col2, adv_col3 = st.columns(3)
+            with adv_col1:
+                dense_candidates = st.number_input(
+                    "Dense candidates (Stage 1)",
+                    min_value=1, max_value=200, value=20,
+                    help="How many candidates to retrieve from dense (semantic) search"
+                )
+            with adv_col2:
+                sparse_candidates = st.number_input(
+                    "Sparse candidates (Stage 1)",
+                    min_value=1, max_value=200, value=20,
+                    help="How many candidates to retrieve from sparse (BM25) search"
+                )
+            with adv_col3:
+                rrf_candidates = st.number_input(
+                    "RRF candidates → ColBERT (Stage 2)",
+                    min_value=1, max_value=200, value=15,
+                    help="How many candidates RRF fusion passes to ColBERT reranker"
+                )
+
         search_pressed = st.form_submit_button("Search 🔍", type="primary")
         
     if search_pressed and query:
         with st.spinner("Searching vector database..."):
             try:
-                payload = {"query": query, "top_k": top_k, "search_type": search_type}
+                payload = {
+                    "query": query,
+                    "top_k": int(top_k),
+                    "search_type": search_type,
+                }
+                if search_type == "hybrid":
+                    payload["dense_candidates"] = int(dense_candidates)
+                    payload["sparse_candidates"] = int(sparse_candidates)
+                    payload["rrf_candidates"] = int(rrf_candidates)
+                started_at = time.perf_counter()
                 response = requests.post(f"{API_URL}/search/", json=payload)
+                elapsed_seconds = time.perf_counter() - started_at
                 
                 if response.status_code == 200:
                     data = response.json()
                     results = data.get("results", [])
-                    st.success(f"Found {len(results)} pertinent chunks in {data.get('execution_time', 0):.2f}s!")
+                    # Prefer server timing if available; fallback to client-side elapsed time.
+                    execution_time = data.get("execution_time")
+                    if execution_time is None:
+                        execution_time = elapsed_seconds
+                    st.success(f"Found {len(results)} pertinent chunks in {execution_time:.2f}s!")
                     
                     for idx, res in enumerate(results, start=1):
                         meta = res.get("metadata", {})
