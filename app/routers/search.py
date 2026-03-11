@@ -17,8 +17,8 @@ async def search(
 ) -> SearchResponse:
     """Search endpoint for document retrieval without LLM generation."""
     try:
-        logger.info(f"Received search request: {request.query}")
-        return svc.search(query=request.query, top_k=request.top_k, filters=request.filters)
+        logger.info(f"Received search request: {request.query} with type {request.search_type}")
+        return svc.search(query=request.query, top_k=request.top_k, filters=request.filters, search_type=request.search_type)
     except ChatError as e:
         logger.warning(f"Search request failed safely: {e}")
         raise HTTPException(status_code=e.status_code, detail=e.user_message)

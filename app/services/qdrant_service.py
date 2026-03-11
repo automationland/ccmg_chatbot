@@ -1,10 +1,19 @@
 """Qdrant service for vector database operations."""
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
     VectorParams,
     PointStruct,
+    SparseVector,
+    SparseVectorParams,
+    MultiVectorConfig,
+    MultiVectorComparator,
+    HnswConfigDiff,
+    Modifier,
+    Prefetch,
+    Fusion,
+    FusionQuery,
     Filter,
     FieldCondition,
     MatchValue,
@@ -14,8 +23,10 @@ from app.config.settings import get_settings
 from app.services.embedding_service import EmbeddingService
 from app.core.logger import logger
 import uuid
+import time
 
 LAW_CHUNK_NAMESPACE = uuid.UUID(get_settings().LAW_CHUNK_NAMESPACE)
+ALLOWED_SEARCH_TYPES = {"hybrid", "dense", "sparse", "colbert"}
 
 
 class QdrantManager:
@@ -31,10 +42,12 @@ class QdrantManager:
         self.collection_name = self.settings.QDRANT_COLLECTION
 
         try:
+            # Keep backward compatibility if timeout is not added in settings yet.
+            timeout = getattr(self.settings, "qdrant_timeout_seconds", 60)
             self.client = QdrantClient(
                 url=self.url,
                 api_key=self.api_key,
-                timeout=60
+                timeout=timeout
             )
             logger.info(f"Connected to Qdrant at {self.url}")
         except Exception as e:
@@ -43,6 +56,8 @@ class QdrantManager:
 
         # Delegate embedding sang EmbeddingService (minhquan6203, 768-dim)
         self._embedding_service: Optional[EmbeddingService] = None
+        self._sparse_embedder = None
+        self._colbert_embedder = None
 
     @property
     def embedding_service(self) -> EmbeddingService:
@@ -56,6 +71,126 @@ class QdrantManager:
         """Vector dimension từ embedding model (768)."""
         return self.embedding_service.dimension
 
+    @property
+    def dense_enabled(self) -> bool:
+        return self.settings.enable_dense_vector
+
+    @property
+    def sparse_enabled(self) -> bool:
+        return self.settings.enable_sparse_vector
+
+    @property
+    def colbert_enabled(self) -> bool:
+        return self.settings.enable_colbert_vector
+
+    def _load_sparse_embedder(self):
+        """Lazy load sparse embedder (BM25)."""
+        if self._sparse_embedder is None:
+            try:
+                from fastembed import SparseTextEmbedding  # pyright: ignore[reportMissingImports]
+            except ImportError as exc:
+                raise ImportError(
+                    "fastembed is required for sparse vectors. Install with: pip install fastembed"
+                ) from exc
+            self._sparse_embedder = SparseTextEmbedding(model_name=self.settings.sparse_model)
+        return self._sparse_embedder
+
+    def _load_colbert_embedder(self):
+        """Lazy load ColBERT embedder."""
+        if self._colbert_embedder is None:
+            try:
+                from fastembed import LateInteractionTextEmbedding  # pyright: ignore[reportMissingImports]
+            except ImportError as exc:
+                raise ImportError(
+                    "fastembed is required for ColBERT vectors. Install with: pip install fastembed"
+                ) from exc
+            self._colbert_embedder = LateInteractionTextEmbedding(model_name=self.settings.colbert_model)
+        return self._colbert_embedder
+
+    def _embed_sparse_batch(self, texts: List[str]) -> List[Dict[str, List[float]]]:
+        """Encode texts to sparse BM25 vectors."""
+        embedder = self._load_sparse_embedder()
+        sparse_vectors = []
+        for sparse_vec in embedder.embed(texts):
+            sparse_vectors.append(
+                {
+                    "indices": sparse_vec.indices.tolist(),
+                    "values": sparse_vec.values.tolist(),
+                }
+            )
+        return sparse_vectors
+
+    def _embed_colbert_batch(self, texts: List[str]) -> List[List[List[float]]]:
+        """Encode texts to ColBERT token vectors."""
+        embedder = self._load_colbert_embedder()
+        colbert_vectors: List[List[List[float]]] = []
+        for colbert_vec in embedder.embed(texts):
+            colbert_vectors.append(colbert_vec.tolist())
+        return colbert_vectors
+
+    def _hybrid_prefetch_limit(self, top_k: int) -> int:
+        multiplier = max(1, self.settings.hybrid_prefetch_limit_multiplier)
+        return max(top_k, top_k * multiplier)
+
+    def _normalize_search_type(self, search_type: Optional[str]) -> str:
+        """Normalize and validate search type."""
+        normalized = (search_type or "hybrid").strip().lower()
+        if normalized not in ALLOWED_SEARCH_TYPES:
+            raise ValueError(
+                f"Invalid search_type='{search_type}'. "
+                f"Allowed values: {', '.join(sorted(ALLOWED_SEARCH_TYPES))}"
+            )
+        return normalized
+
+    def _resolve_enabled_vectors(self, search_type: str) -> Tuple[bool, bool, bool]:
+        """Resolve enabled vectors by search mode and global settings."""
+        mode = self._normalize_search_type(search_type)
+        use_dense = self.dense_enabled and mode in {"hybrid", "dense"}
+        use_sparse = self.sparse_enabled and mode in {"hybrid", "sparse"}
+        use_colbert = self.colbert_enabled and mode in {"hybrid", "colbert"}
+        return use_dense, use_sparse, use_colbert
+
+    def _build_vector_payload(
+        self,
+        idx: int,
+        dense_embeddings: Optional[List[List[float]]],
+        sparse_embeddings: Optional[List[Dict[str, List[float]]]],
+        colbert_embeddings: Optional[List[List[List[float]]]],
+    ) -> Dict[str, Any]:
+        """Build Qdrant vector payload for one document/chunk."""
+        vector_payload: Dict[str, Any] = {}
+        if self.dense_enabled and dense_embeddings is not None:
+            vector_payload[self.settings.dense_vector_name] = dense_embeddings[idx]
+        if self.sparse_enabled and sparse_embeddings is not None:
+            vector_payload[self.settings.sparse_vector_name] = SparseVector(
+                indices=sparse_embeddings[idx]["indices"],
+                values=sparse_embeddings[idx]["values"]
+            )
+        if self.colbert_enabled and colbert_embeddings is not None:
+            vector_payload[self.settings.colbert_vector_name] = colbert_embeddings[idx]
+        return vector_payload
+
+    def _upsert_with_retry(
+        self,
+        collection_name: str,
+        points: List[PointStruct],
+        max_retries: int = 2
+    ) -> None:
+        """Upsert with lightweight retry for transient network timeouts."""
+        for attempt in range(max_retries + 1):
+            try:
+                self.client.upsert(collection_name=collection_name, points=points)
+                return
+            except Exception as exc:
+                if attempt >= max_retries:
+                    raise
+                wait_seconds = (attempt + 1) * 1.5
+                logger.warning(
+                    f"Upsert failed (attempt {attempt + 1}/{max_retries + 1}): {exc}. "
+                    f"Retrying in {wait_seconds:.1f}s..."
+                )
+                time.sleep(wait_seconds)
+
     def _ensure_collection(self, collection_name: Optional[str] = None):
         """Create collection if it doesn't exist."""
         col = collection_name or self.collection_name
@@ -63,13 +198,43 @@ class QdrantManager:
         collection_names = [c.name for c in collections]
 
         if col not in collection_names:
-            logger.info(f"Creating collection: {col} (dim={self.vector_size})")
-            self.client.create_collection(
-                collection_name=col,
-                vectors_config=VectorParams(
+            vectors_config: Dict[str, VectorParams] = {}
+            sparse_vectors_config = {}
+
+            if self.dense_enabled:
+                vectors_config[self.settings.dense_vector_name] = VectorParams(
                     size=self.vector_size,
                     distance=Distance.COSINE
                 )
+
+            if self.colbert_enabled:
+                colbert_dim = len(self._embed_colbert_batch(["test colbert"])[0][0])
+                vectors_config[self.settings.colbert_vector_name] = VectorParams(
+                    size=colbert_dim,
+                    distance=Distance.COSINE,
+                    multivector_config=MultiVectorConfig(
+                        comparator=MultiVectorComparator.MAX_SIM
+                    ),
+                    # ColBERT is primarily used for late interaction / rerank stage
+                    hnsw_config=HnswConfigDiff(m=0),
+                )
+
+            if self.sparse_enabled:
+                sparse_vectors_config[self.settings.sparse_vector_name] = SparseVectorParams(
+                    modifier=Modifier.IDF
+                )
+
+            if not vectors_config and not sparse_vectors_config:
+                raise ValueError("At least one vector type must be enabled.")
+
+            logger.info(
+                f"Creating collection: {col} "
+                f"(dense={self.dense_enabled}, sparse={self.sparse_enabled}, colbert={self.colbert_enabled})"
+            )
+            self.client.create_collection(
+                collection_name=col,
+                vectors_config=vectors_config if vectors_config else None,
+                sparse_vectors_config=sparse_vectors_config if sparse_vectors_config else None,
             )
             logger.info(f"Collection {col} created successfully")
 
@@ -103,27 +268,35 @@ class QdrantManager:
         total = len(documents)
         logger.info(f"Indexing {total} documents...")
 
-        for i in range(0, total, batch_size):
-            batch = documents[i:i + batch_size]
+        effective_batch_size = min(batch_size, 20) if self.colbert_enabled else batch_size
+        for i in range(0, total, effective_batch_size):
+            batch = documents[i:i + effective_batch_size]
             texts = [doc['content'] for doc in batch]
-            embeddings = self.embed_batch(texts)
+            dense_embeddings = self.embed_batch(texts) if self.dense_enabled else None
+            sparse_embeddings = self._embed_sparse_batch(texts) if self.sparse_enabled else None
+            colbert_embeddings = self._embed_colbert_batch(texts) if self.colbert_enabled else None
 
             points = []
-            for doc, embedding in zip(batch, embeddings):
+            for idx, doc in enumerate(batch):
                 point_id = str(uuid.uuid4())
+                vector_payload = self._build_vector_payload(
+                    idx=idx,
+                    dense_embeddings=dense_embeddings,
+                    sparse_embeddings=sparse_embeddings,
+                    colbert_embeddings=colbert_embeddings,
+                )
+                if not vector_payload:
+                    raise ValueError("No vectors produced for indexing. Check vector enable settings.")
                 points.append(
                     PointStruct(
                         id=point_id,
-                        vector=embedding,
+                        vector=vector_payload,
                         payload=doc
                     )
                 )
 
-            self.client.upsert(
-                collection_name=self.collection_name,
-                points=points
-            )
-            logger.info(f"Indexed {min(i + batch_size, total)}/{total} documents")
+            self._upsert_with_retry(collection_name=self.collection_name, points=points)
+            logger.info(f"Indexed {min(i + effective_batch_size, total)}/{total} documents")
 
     def index_law_chunks(
         self,
@@ -159,17 +332,28 @@ class QdrantManager:
         total = len(chunks)
         logger.info(f"Indexing {total} law chunks into '{col}'...")
 
-        for i in range(0, total, batch_size):
-            batch = chunks[i:i + batch_size]
+        effective_batch_size = min(batch_size, 20) if self.colbert_enabled else batch_size
+        for i in range(0, total, effective_batch_size):
+            batch = chunks[i:i + effective_batch_size]
             texts = [chunk['content'] for chunk in batch]
-            embeddings = self.embed_batch(texts)
+            dense_embeddings = self.embed_batch(texts) if self.dense_enabled else None
+            sparse_embeddings = self._embed_sparse_batch(texts) if self.sparse_enabled else None
+            colbert_embeddings = self._embed_colbert_batch(texts) if self.colbert_enabled else None
 
             points = []
-            for chunk, embedding in zip(batch, embeddings):
+            for idx, chunk in enumerate(batch):
                 # Giữ chunk_id trong payload để phục vụ nghiệp vụ,
                 # nhưng dùng UUID ổn định từ chunk_id cho Qdrant point id.
                 raw_id = chunk.get('id', str(uuid.uuid4()))
                 point_id = self._build_law_point_id(raw_id)
+                vector_payload = self._build_vector_payload(
+                    idx=idx,
+                    dense_embeddings=dense_embeddings,
+                    sparse_embeddings=sparse_embeddings,
+                    colbert_embeddings=colbert_embeddings,
+                )
+                if not vector_payload:
+                    raise ValueError("No vectors produced for indexing. Check vector enable settings.")
 
                 # Payload = content + metadata + chunk_id gốc
                 payload = {
@@ -181,13 +365,13 @@ class QdrantManager:
                 points.append(
                     PointStruct(
                         id=point_id,
-                        vector=embedding,
+                        vector=vector_payload,
                         payload=payload
                     )
                 )
 
-            self.client.upsert(collection_name=col, points=points)
-            logger.info(f"Indexed {min(i + batch_size, total)}/{total} law chunks")
+            self._upsert_with_retry(collection_name=col, points=points)
+            logger.info(f"Indexed {min(i + effective_batch_size, total)}/{total} law chunks")
 
         logger.info(f"Law chunks indexed successfully into '{col}'")
 
@@ -225,7 +409,8 @@ class QdrantManager:
         self,
         query: str,
         top_k: Optional[int] = None,
-        filter_conditions: Optional[Dict[str, Any]] = None
+        filter_conditions: Optional[Dict[str, Any]] = None,
+        search_type: str = "hybrid"
     ) -> List[Dict[str, Any]]:
         """
         Search for similar documents.
@@ -241,7 +426,10 @@ class QdrantManager:
         if top_k is None:
             top_k = self.settings.top_k
 
-        query_vector = self.embed_text(query)
+        # Determine which vectors to use based on search_type
+        use_dense, use_sparse, use_colbert = self._resolve_enabled_vectors(search_type)
+
+        dense_query_vector = self.embed_text(query) if use_dense else None
 
         search_filter = None
         if filter_conditions:
@@ -256,13 +444,62 @@ class QdrantManager:
             else:
                 logger.warning(f"All filter values were non-scalar, skipping filters: {filter_conditions}")
 
-        response = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            query_filter=search_filter,
-            limit=top_k,
-            with_payload=True,
-        )
+        prefetch_queries: List[Prefetch] = []
+        prefetch_limit = self._hybrid_prefetch_limit(top_k)
+
+        if use_dense and dense_query_vector is not None:
+            prefetch_queries.append(
+                Prefetch(
+                    query=dense_query_vector,
+                    using=self.settings.dense_vector_name,
+                    limit=prefetch_limit,
+                )
+            )
+
+        if use_sparse:
+            sparse_query = self._embed_sparse_batch([query])[0]
+            prefetch_queries.append(
+                Prefetch(
+                    query=SparseVector(
+                        indices=sparse_query["indices"],
+                        values=sparse_query["values"],
+                    ),
+                    using=self.settings.sparse_vector_name,
+                    limit=prefetch_limit,
+                )
+            )
+
+        if use_colbert:
+            colbert_query = self._embed_colbert_batch([query])[0]
+            prefetch_queries.append(
+                Prefetch(
+                    query=colbert_query,
+                    using=self.settings.colbert_vector_name,
+                    limit=prefetch_limit,
+                )
+            )
+
+        if not prefetch_queries:
+            raise ValueError("No query vector available. Enable at least one vector type in settings.")
+
+        if len(prefetch_queries) == 1:
+            response = self.client.query_points(
+                collection_name=self.collection_name,
+                query=prefetch_queries[0].query,
+                using=prefetch_queries[0].using,
+                query_filter=search_filter,
+                limit=top_k,
+                with_payload=True,
+            )
+        else:
+            response = self.client.query_points(
+                collection_name=self.collection_name,
+                prefetch=prefetch_queries,
+                query=FusionQuery(fusion=Fusion.RRF),
+                query_filter=search_filter,
+                limit=top_k,
+                with_payload=True,
+            )
 
         return [
             {

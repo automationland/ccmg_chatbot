@@ -12,6 +12,7 @@ class SearchRequest(BaseModel):
     query: str = Field(..., description="Search query")
     top_k: Optional[int] = Field(None, description="Number of results to return")
     filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters")
+    search_type: Optional[str] = Field("hybrid", description="Search strategy (hybrid, dense, sparse, colbert)")
 
 
 class SearchResponse(BaseModel):
@@ -95,6 +96,16 @@ class IngestLawResponse(BaseModel):
     collection: str = Field(..., description="Target Qdrant collection name")
     chunks_indexed: int = Field(..., description="Number of chunks uploaded to Qdrant")
     chunking_stats: Dict[str, Any] = Field(..., description="Chunking statistics")
+    collection_total_points: Optional[int] = Field(None, description="Total points in collection after ingest")
+
+
+class IngestChunkFileResponse(BaseModel):
+    """Response model for POST /data/ingest-chunks-file."""
+    status: str = Field(..., description="Operation status")
+    filename: str = Field(..., description="Original uploaded chunk filename")
+    law_id: str = Field(..., description="Law identifier resolved from chunk metadata")
+    collection: str = Field(..., description="Target Qdrant collection name")
+    chunks_indexed: int = Field(..., description="Number of chunks uploaded to Qdrant")
     collection_total_points: Optional[int] = Field(None, description="Total points in collection after ingest")
 
 

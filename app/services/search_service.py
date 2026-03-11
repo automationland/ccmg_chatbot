@@ -20,6 +20,7 @@ class SearchService:
         query: str,
         top_k: Optional[int] = None,
         filters: Optional[Dict[str, Any]] = None,
+        search_type: str = "hybrid"
     ) -> SearchResponse:
         """
         Search for relevant documents and return a typed SearchResponse.
@@ -38,6 +39,7 @@ class SearchService:
                 query=query,
                 top_k=top_k,
                 filter_conditions=filters,
+                search_type=search_type
             )
             chunks = [
                 DocumentChunk(

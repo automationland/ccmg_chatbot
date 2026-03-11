@@ -48,6 +48,16 @@ class Settings(BaseSettings):
     embedding_model: str = "minhquan6203/paraphrase-vietnamese-law"
     embedding_device: str = "cpu"
     embedding_batch_size: int = 16
+    # Hybrid retrieval settings (dense + sparse BM25 + ColBERT)
+    enable_dense_vector: bool = True
+    enable_sparse_vector: bool = True
+    enable_colbert_vector: bool = True
+    dense_vector_name: str = "dense"
+    sparse_vector_name: str = "bm25"
+    colbert_vector_name: str = "colbertv2.0"
+    sparse_model: str = "Qdrant/bm25"
+    colbert_model: str = "colbert-ir/colbertv2.0"
+    hybrid_prefetch_limit_multiplier: int = 3
     top_k: int = 5
     max_tokens: int = 1000
     temperature: float = 0.7

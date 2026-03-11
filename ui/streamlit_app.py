@@ -261,18 +261,29 @@ elif page == "Search Documents":
     st.markdown("Search for specific legal articles using semantic similarity.")
     
     with st.form("search_form"):
-        col1, col2 = st.columns([3, 1])
+        col1, col2, col3 = st.columns([2, 1, 1])
         with col1:
             query = st.text_input("Enter your legal query...", placeholder="e.g., Quy định về thu hồi đất...")
         with col2:
             top_k = st.number_input("Top K Results", min_value=1, max_value=20, value=5)
+        with col3:
+            search_type = st.selectbox(
+                "Search Strategy",
+                options=["hybrid", "dense", "sparse", "colbert"],
+                format_func=lambda x: {
+                    "hybrid": "Hybrid (All vectors + RRF)",
+                    "dense": "Dense Vector (Semantic)",
+                    "sparse": "Sparse Vector (BM25)",
+                    "colbert": "ColBERT (Late Interaction)"
+                }[x]
+            )
             
         search_pressed = st.form_submit_button("Search 🔍", type="primary")
         
     if search_pressed and query:
         with st.spinner("Searching vector database..."):
             try:
-                payload = {"query": query, "top_k": top_k}
+                payload = {"query": query, "top_k": top_k, "search_type": search_type}
                 response = requests.post(f"{API_URL}/search/", json=payload)
                 
                 if response.status_code == 200:

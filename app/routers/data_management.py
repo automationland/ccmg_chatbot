@@ -1,5 +1,6 @@
 """API routes for data management — document upload and indexing."""
 import os
+import json
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 
 from app.schemas.data import (
     ChunkLawResponse, IngestLawResponse,
-    LawDocumentForm, UploadedLawsResponse,
+    IngestChunkFileResponse, LawDocumentForm, UploadedLawsResponse,
 )
 from app.dependencies import get_law_ingest_service, get_qdrant
 from app.services.law_ingest_service import LawIngestionService
@@ -144,6 +145,49 @@ async def ingest_law_document(
     finally:
         if tmp_path:
             _remove_temp_file(tmp_path)
+
+
+@router.post("/ingest-chunks-file", response_model=IngestChunkFileResponse)
+async def ingest_chunk_file(
+    file: UploadFile = File(..., description="Chunk JSON file"),
+    collection_name: Optional[str] = Form(None, description="Target Qdrant collection"),
+    pipeline: LawIngestionService = Depends(get_law_ingest_service),
+) -> IngestChunkFileResponse:
+    """
+    Upload chunk JSON file -> upload chunks to Qdrant.
+    This endpoint skips DOCX chunking and ingests pre-chunked data directly.
+    """
+    if not file.filename.endswith(".json"):
+        raise HTTPException(status_code=400, detail="Only .json chunk files are supported")
+
+    try:
+        content = await file.read()
+        payload = json.loads(content.decode("utf-8"))
+        if not isinstance(payload, list):
+            raise HTTPException(status_code=400, detail="Chunk JSON must be a list of chunk objects")
+        if not payload:
+            raise HTTPException(status_code=400, detail="Chunk JSON is empty")
+
+        first = payload[0]
+        metadata = first.get("metadata", {}) if isinstance(first, dict) else {}
+        law_id = metadata.get("law_id") or first.get("id", "UNKNOWN").split("-")[0]
+
+        target_col, total_points = pipeline.upload(payload, collection_name)
+        return IngestChunkFileResponse(
+            status="success",
+            filename=file.filename,
+            law_id=law_id,
+            collection=target_col,
+            chunks_indexed=len(payload),
+            collection_total_points=total_points,
+        )
+    except HTTPException:
+        raise
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid JSON file")
+    except Exception as e:
+        logger.error(f"Error ingesting chunk file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/uploaded-laws", response_model=UploadedLawsResponse)
