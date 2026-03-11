@@ -56,7 +56,9 @@ htmlcov/
 
 .agent
 
-data/
+# data/
+
+/tests
 
 # examples/
 /examples/
