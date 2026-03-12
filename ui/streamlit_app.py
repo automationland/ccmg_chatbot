@@ -260,91 +260,113 @@ if page == "Data Management":
 elif page == "Search Documents":
     st.header(":material/search: Document Vector Search")
     st.markdown("Search for specific legal articles using semantic similarity.")
-    
-    with st.form("search_form"):
-        col1, col2, col3 = st.columns([2, 1, 1])
-        with col1:
-            query = st.text_input("Enter your legal query...", placeholder="e.g., Quy định về thu hồi đất...")
-        with col2:
-            top_k = st.number_input("Top K Results", min_value=1, max_value=20, value=5)
-        with col3:
-            search_type = st.selectbox(
-                "Search Strategy",
-                options=["hybrid", "dense", "sparse", "colbert"],
-                format_func=lambda x: {
-                    "hybrid": "Hybrid (Dense→RRF→ColBERT)",
-                    "dense": "Dense Vector (Semantic)",
-                    "sparse": "Sparse Vector (BM25)",
-                    "colbert": "ColBERT (Late Interaction)"
-                }[x]
-            )
 
-        # Advanced hybrid pipeline controls (only relevant for hybrid mode)
-        with st.expander("⚙️ Advanced Pipeline Config (Hybrid only)", expanded=False):
+    SEARCH_LABELS = {
+        "hybrid":     "🔀 Hybrid  (Dense + BM25 → RRF → ColBERT rerank)",
+        "hybrid_rrf": "🟠 Hybrid RRF  (Dense + BM25 → RRF, no rerank)",
+        "dense":      "🔵 Dense Only  (Semantic vector)",
+        "sparse":     "🟡 Sparse Only  (BM25 keyword)",
+        "colbert":    "🟢 ColBERT Only  (Late-interaction vector)",
+    }
+    SEARCH_DESCRIPTIONS = {
+        "hybrid":     "Kết hợp semantic + keyword, hợp nhất RRF, rerank bằng ColBERT. Chính xác nhất.",
+        "hybrid_rrf": "Kết hợp Dense + BM25, hợp nhất bằng RRF. Nhanh hơn hybrid vì bỏ qua bước rerank ColBERT.",
+        "dense":      "Tìm kiếm thuần ngữ nghĩa dựa trên vector cosine similarity.",
+        "sparse":     "Tìm kiếm từ khoá chính xác dựa trên BM25 sparse vector.",
+        "colbert":    "Sử dụng trực tiếp vector ColBERT (late-interaction) để tính điểm MaxSim.",
+    }
+
+    # ── Search type selector — OUTSIDE form để reactive ──────────────────────
+    search_type = st.selectbox(
+        "Search Strategy",
+        options=list(SEARCH_LABELS.keys()),
+        format_func=lambda x: SEARCH_LABELS[x],
+    )
+    st.caption(f"ℹ️ {SEARCH_DESCRIPTIONS[search_type]}")
+
+    # ── Advanced pipeline config — chỉ hiện khi chọn hybrid ─────────────────
+    dense_candidates = sparse_candidates = rrf_candidates = None
+    if search_type in ("hybrid", "hybrid_rrf"):
+        with st.expander("⚙️ Advanced Pipeline Config", expanded=False):
             adv_col1, adv_col2, adv_col3 = st.columns(3)
             with adv_col1:
                 dense_candidates = st.number_input(
                     "Dense candidates (Stage 1)",
                     min_value=1, max_value=200, value=20,
-                    help="How many candidates to retrieve from dense (semantic) search"
+                    help="Số candidates lấy từ dense semantic search",
                 )
             with adv_col2:
                 sparse_candidates = st.number_input(
                     "Sparse candidates (Stage 1)",
                     min_value=1, max_value=200, value=20,
-                    help="How many candidates to retrieve from sparse (BM25) search"
+                    help="Số candidates lấy từ BM25 sparse search",
                 )
             with adv_col3:
                 rrf_candidates = st.number_input(
-                    "RRF candidates → ColBERT (Stage 2)",
+                    "RRF → ColBERT candidates (Stage 2)",
                     min_value=1, max_value=200, value=15,
-                    help="How many candidates RRF fusion passes to ColBERT reranker"
+                    help="Số candidates sau RRF đưa vào ColBERT reranker",
                 )
 
+    # ── Form chỉ chứa query + top_k + submit ─────────────────────────────────
+    with st.form("search_form"):
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            query = st.text_input(
+                "Enter your legal query...",
+                placeholder="e.g., Quy định về thu hồi đất...",
+            )
+        with col2:
+            top_k = st.number_input("Top K Results", min_value=1, max_value=20, value=5)
         search_pressed = st.form_submit_button("Search 🔍", type="primary")
-        
+
     if search_pressed and query:
-        with st.spinner("Searching vector database..."):
+        with st.spinner(f"Searching — **{SEARCH_LABELS[search_type]}**..."):
             try:
-                payload = {
+                payload: dict = {
                     "query": query,
                     "top_k": int(top_k),
                     "search_type": search_type,
                 }
-                if search_type == "hybrid":
+                if search_type in ("hybrid", "hybrid_rrf"):
                     payload["dense_candidates"] = int(dense_candidates)
                     payload["sparse_candidates"] = int(sparse_candidates)
                     payload["rrf_candidates"] = int(rrf_candidates)
+
                 started_at = time.perf_counter()
                 response = requests.post(f"{API_URL}/search/", json=payload)
                 elapsed_seconds = time.perf_counter() - started_at
-                
+
                 if response.status_code == 200:
                     data = response.json()
                     results = data.get("results", [])
-                    # Prefer server timing if available; fallback to client-side elapsed time.
-                    execution_time = data.get("execution_time")
-                    if execution_time is None:
-                        execution_time = elapsed_seconds
-                    st.success(f"Found {len(results)} pertinent chunks in {execution_time:.2f}s!")
-                    
+                    execution_time = data.get("execution_time", elapsed_seconds)
+                    st.success(
+                        f"Found **{len(results)}** results in **{execution_time:.2f}s** "
+                        f"using {SEARCH_LABELS[search_type]}"
+                    )
+
                     for idx, res in enumerate(results, start=1):
                         meta = res.get("metadata", {})
                         title = meta.get("law_title", "Unknown Title")
                         score = res.get("score", 0.0)
-                        
-                        # Extract headings to make it look nicer
-                        heading_1 = meta.get("heading_1", "")
-                        heading_2 = meta.get("heading_2", "")
-                        hierarchy = " > ".join([h for h in [heading_1, heading_2] if h])
-                        
-                        with st.expander(f"[{idx}] {title} (Score: {score:.3f})"):
-                            st.caption(f"**Law No:** {meta.get('law_no', 'N/A')} | **Path:** {hierarchy}")
+                        exact_citation = meta.get("exact_citation", "")
+                        chapter = meta.get("chapter", "")
+                        hierarchy_parts = [p for p in [chapter, exact_citation] if p]
+                        hierarchy = " > ".join(hierarchy_parts)
+
+                        with st.expander(f"[{idx}] {title}  —  Score: {score:.4f}"):
+                            st.caption(
+                                f"**Law No:** {meta.get('law_no', 'N/A')}"
+                                + (f" | {hierarchy}" if hierarchy else "")
+                            )
                             st.markdown(res.get("content", ""))
                 else:
                     st.error(f"Search failed [HTTP {response.status_code}]: {response.text}")
             except requests.exceptions.RequestException as e:
                 st.error(f"Connection error: {e}")
+    elif search_pressed and not query:
+        st.warning("Please enter a query before searching.")
 
 # ==========================================
 # Page: Chat Assistant

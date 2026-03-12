@@ -22,6 +22,8 @@ class SearchResponse(BaseModel):
     """Response model for search endpoint."""
     query: str = Field(..., description="Original query")
     results: List[DocumentChunk] = Field(..., description="Search results")
+    execution_time: Optional[float] = Field(None, description="Search execution time in seconds")
+    search_type: Optional[str] = Field(None, description="Search strategy used")
 
 
 class HealthResponse(BaseModel):

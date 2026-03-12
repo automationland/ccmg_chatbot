@@ -1,4 +1,5 @@
 """Search service — wraps QdrantManager and returns typed schema responses."""
+import time
 from functools import lru_cache
 from typing import Optional, Dict, Any, List
 
@@ -42,6 +43,7 @@ class SearchService:
         """
         try:
             logger.info(f"Searching for: {query}")
+            start_time = time.perf_counter()
             raw = self.qdrant.search(
                 query=query,
                 top_k=top_k,
@@ -51,6 +53,7 @@ class SearchService:
                 sparse_candidates=sparse_candidates,
                 rrf_candidates=rrf_candidates,
             )
+            execution_time = round(time.perf_counter() - start_time, 4)
             chunks = [
                 DocumentChunk(
                     id=str(doc["id"]),
@@ -60,7 +63,12 @@ class SearchService:
                 )
                 for doc in raw
             ]
-            return SearchResponse(query=query, results=chunks)
+            return SearchResponse(
+                query=query,
+                results=chunks,
+                execution_time=execution_time,
+                search_type=search_type,
+            )
         except ChatRetrievalError:
             raise
         except Exception as exc:

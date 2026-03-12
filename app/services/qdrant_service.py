@@ -26,7 +26,7 @@ import uuid
 import time
 
 LAW_CHUNK_NAMESPACE = uuid.UUID(get_settings().LAW_CHUNK_NAMESPACE)
-ALLOWED_SEARCH_TYPES = {"hybrid", "dense", "sparse", "colbert"}
+ALLOWED_SEARCH_TYPES = {"hybrid", "hybrid_rrf", "dense", "sparse", "colbert"}
 
 
 class QdrantManager:
@@ -128,10 +128,6 @@ class QdrantManager:
             colbert_vectors.append(colbert_vec.tolist())
         return colbert_vectors
 
-    def _hybrid_prefetch_limit(self, top_k: int) -> int:
-        multiplier = max(1, self.settings.hybrid_prefetch_limit_multiplier)
-        return max(top_k, top_k * multiplier)
-
     def _normalize_search_type(self, search_type: Optional[str]) -> str:
         """Normalize and validate search type."""
         normalized = (search_type or "hybrid").strip().lower()
@@ -145,8 +141,8 @@ class QdrantManager:
     def _resolve_enabled_vectors(self, search_type: str) -> Tuple[bool, bool, bool]:
         """Resolve enabled vectors by search mode and global settings."""
         mode = self._normalize_search_type(search_type)
-        use_dense = self.dense_enabled and mode in {"hybrid", "dense"}
-        use_sparse = self.sparse_enabled and mode in {"hybrid", "sparse"}
+        use_dense = self.dense_enabled and mode in {"hybrid", "hybrid_rrf", "dense"}
+        use_sparse = self.sparse_enabled and mode in {"hybrid", "hybrid_rrf", "sparse"}
         use_colbert = self.colbert_enabled and mode in {"hybrid", "colbert"}
         return use_dense, use_sparse, use_colbert
 
@@ -438,7 +434,9 @@ class QdrantManager:
         n_sparse = sparse_candidates if sparse_candidates is not None else self.settings.hybrid_sparse_candidates
         n_rrf = rrf_candidates if rrf_candidates is not None else self.settings.hybrid_rrf_candidates
 
-        # Guard: rrf pool must be >= top_k so we always have enough candidates
+        # Guards: each stage must produce at least top_k candidates
+        n_dense = max(n_dense, top_k)
+        n_sparse = max(n_sparse, top_k)
         n_rrf = max(n_rrf, top_k)
 
         # Determine which vectors to use based on search_type
@@ -469,7 +467,7 @@ class QdrantManager:
         # dense / sparse / colbert – single-stage shortcut modes
         # ─────────────────────────────────────────────────────────────────────
 
-        if normalized_type == "hybrid":
+        if normalized_type in ("hybrid", "hybrid_rrf"):
             # Determine which sub-stages are actually enabled
             has_dense = use_dense and dense_query_vector is not None
             has_sparse = use_sparse
@@ -489,6 +487,7 @@ class QdrantManager:
                         query=dense_query_vector,
                         using=self.settings.dense_vector_name,
                         limit=n_dense,
+                        filter=search_filter,
                     )
                 )
 
@@ -502,6 +501,7 @@ class QdrantManager:
                         ),
                         using=self.settings.sparse_vector_name,
                         limit=n_sparse,
+                        filter=search_filter,
                     )
                 )
 
@@ -516,7 +516,6 @@ class QdrantManager:
                         prefetch=stage1_prefetches,
                         query=colbert_query,
                         using=self.settings.colbert_vector_name,
-                        query_filter=search_filter,
                         limit=top_k,
                         with_payload=True,
                     )
@@ -533,7 +532,6 @@ class QdrantManager:
                         ],
                         query=colbert_query,
                         using=self.settings.colbert_vector_name,
-                        query_filter=search_filter,
                         limit=top_k,
                         with_payload=True,
                     )
@@ -543,7 +541,6 @@ class QdrantManager:
                     collection_name=self.collection_name,
                     prefetch=stage1_prefetches,
                     query=FusionQuery(fusion=Fusion.RRF),
-                    query_filter=search_filter,
                     limit=top_k,
                     with_payload=True,
                 )

@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     hybrid_rrf_candidates: int = 15
     # Stage 3 - ColBERT reranks → final top_k (uses settings.top_k)
 
-    # Legacy multiplier kept for single-stage fallback modes
+    # (Deprecated) Legacy multiplier — no longer used by multi-stage pipeline
     hybrid_prefetch_limit_multiplier: int = 3
     top_k: int = 5
     max_tokens: int = 1000
