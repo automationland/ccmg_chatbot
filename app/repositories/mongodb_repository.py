@@ -19,6 +19,7 @@ class MongoDBRepository:
         self.client.admin.command("ping")
         self.collection = self.client[database_name][collection_name]
         self.collection.create_index([("updated_at", -1)])
+        self.collection.create_index([("user_id", 1), ("updated_at", -1)])
         logger.info(f"MongoDB repository connected to {database_name}/{collection_name}")
 
     def _to_oid(self, session_id: str) -> Optional[ObjectId]:
@@ -29,12 +30,14 @@ class MongoDBRepository:
             logger.warning(f"Invalid session_id format: {session_id!r}")
             return None
 
-    def create_session(self, title: str = "New Chat") -> Dict:
+    def create_session(self, title: str = "New Chat", user_id: Optional[str] = None) -> Dict:
         now = datetime.now(timezone.utc)
-        doc = {"title": title, "messages": [], "created_at": now, "updated_at": now}
+        doc: Dict = {"title": title, "messages": [], "created_at": now, "updated_at": now}
+        if user_id:
+            doc["user_id"] = user_id
         result = self.collection.insert_one(doc)
         doc["_id"] = result.inserted_id
-        logger.info(f"Created session: {result.inserted_id}")
+        logger.info(f"Created session: {result.inserted_id} (user_id={user_id})")
         return self._fmt(doc)
 
     def get_session(self, session_id: str) -> Optional[Dict]:
@@ -72,8 +75,11 @@ class MongoDBRepository:
             self.collection.delete_one({"_id": oid})
             logger.info(f"Deleted session: {session_id}")
 
-    def get_all_sessions(self) -> List[Dict]:
-        return [self._fmt(doc) for doc in self.collection.find().sort("updated_at", -1)]
+    def get_all_sessions(self, user_id: Optional[str] = None) -> List[Dict]:
+        query: Dict = {}
+        if user_id:
+            query["user_id"] = user_id
+        return [self._fmt(doc) for doc in self.collection.find(query).sort("updated_at", -1)]
 
     def _fmt(self, doc: Optional[Dict]) -> Optional[Dict]:
         if not doc:
@@ -81,6 +87,7 @@ class MongoDBRepository:
         return {
             "id": str(doc["_id"]),
             "title": doc.get("title", "New Chat"),
+            "user_id": doc.get("user_id"),
             "messages": doc.get("messages", []),
             "created_at": doc["created_at"].isoformat() if doc.get("created_at") else "",
             "updated_at": doc["updated_at"].isoformat() if doc.get("updated_at") else "",

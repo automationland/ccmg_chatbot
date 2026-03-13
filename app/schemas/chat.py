@@ -14,6 +14,10 @@ class DocumentChunk(BaseModel):
 class ChatRequest(BaseModel):
     """Request model for chat endpoint."""
     query: str = Field(..., description="User's question or query")
+    user_id: Optional[str] = Field(
+        None,
+        description="User ID to associate this chat session with. Used to manage per-user sessions.",
+    )
     session_id: Optional[str] = Field(
         None,
         description="Existing chat session ID. Leave empty to create a new session.",
@@ -28,3 +32,4 @@ class ChatResponse(BaseModel):
     sources: List[DocumentChunk] = Field(default_factory=list, description="Source documents used")
     query: str = Field(..., description="Original query")
     session_id: str = Field(..., description="Session ID for tracking history")
+    user_id: Optional[str] = Field(None, description="User ID owning this session")

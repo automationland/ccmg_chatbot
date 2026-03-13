@@ -75,6 +75,44 @@ class SearchService:
             raise ChatRetrievalError(f"Search service failed: {exc}") from exc
 
 
+    def lookup_by_filter(
+        self,
+        filters: Dict[str, Any],
+        limit: int = 10,
+    ) -> SearchResponse:
+        """
+        Exact payload lookup — no vector search, no embedding.
+
+        Use for specific article lookups (e.g. Điều 158 LDS2015).
+        Returns documents with score=1.0 (exact match).
+        """
+        try:
+            logger.info(f"Lookup by filter: {filters}")
+            start_time = time.perf_counter()
+            raw = self.qdrant.scroll_by_filter(
+                filter_conditions=filters,
+                limit=limit,
+            )
+            execution_time = round(time.perf_counter() - start_time, 4)
+            chunks = [
+                DocumentChunk(
+                    id=str(doc["id"]),
+                    content=doc["content"],
+                    score=doc["score"],
+                    metadata=doc["metadata"],
+                )
+                for doc in raw
+            ]
+            return SearchResponse(
+                query=f"lookup:{filters}",
+                results=chunks,
+                execution_time=execution_time,
+                search_type="payload_filter",
+            )
+        except Exception as exc:
+            raise ChatRetrievalError(f"Lookup by filter failed: {exc}") from exc
+
+
 @lru_cache(maxsize=1)
 def get_search_service() -> SearchService:
     """Singleton SearchService — use as FastAPI dependency."""

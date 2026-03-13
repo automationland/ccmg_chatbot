@@ -29,8 +29,8 @@ class ChatHistoryRepository:
         )
         logger.info("ChatHistoryRepository initialized with MongoDB.")
 
-    def create_session(self, title: str = "New Chat") -> Dict:
-        return self._mongo.create_session(title)
+    def create_session(self, title: str = "New Chat", user_id: Optional[str] = None) -> Dict:
+        return self._mongo.create_session(title=title, user_id=user_id)
 
     def get_session(self, session_id: str) -> Optional[Dict]:
         return self._mongo.get_session(session_id)
@@ -38,8 +38,8 @@ class ChatHistoryRepository:
     def delete_session(self, session_id: str) -> None:
         self._mongo.delete_session(session_id)
 
-    def get_all_sessions(self) -> List[Dict]:
-        return self._mongo.get_all_sessions()
+    def get_all_sessions(self, user_id: Optional[str] = None) -> List[Dict]:
+        return self._mongo.get_all_sessions(user_id=user_id)
 
     def add_message(
         self,

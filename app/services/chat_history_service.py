@@ -19,16 +19,21 @@ class ChatHistoryService:
     def __init__(self):
         self.repo = ChatHistoryRepository()
 
-    def ensure_session(self, session_id: Optional[str], title: str = "New Chat") -> Dict:
+    def ensure_session(
+        self,
+        session_id: Optional[str],
+        user_id: Optional[str] = None,
+        title: str = "New Chat",
+    ) -> Dict:
         """Return existing session if session_id is valid, otherwise create a new one."""
         if session_id:
             existing = self.repo.get_session(session_id)
             if existing:
                 return existing
-        return self.repo.create_session(title=title)
+        return self.repo.create_session(title=title, user_id=user_id)
 
-    def create_session(self, title: str = "New Chat") -> Dict:
-        return self.repo.create_session(title=title)
+    def create_session(self, title: str = "New Chat", user_id: Optional[str] = None) -> Dict:
+        return self.repo.create_session(title=title, user_id=user_id)
 
     def get_session(self, session_id: str) -> Optional[Dict]:
         return self.repo.get_session(session_id)
@@ -50,8 +55,13 @@ class ChatHistoryService:
     def delete_session(self, session_id: str) -> None:
         self.repo.delete_session(session_id)
 
-    def get_all_sessions(self) -> List[Dict]:
-        return self.repo.get_all_sessions()
+    def get_all_sessions(self, user_id: Optional[str] = None) -> List[Dict]:
+        """Get all sessions, optionally filtered by user_id."""
+        return self.repo.get_all_sessions(user_id=user_id)
+
+    def get_user_sessions(self, user_id: str) -> List[Dict]:
+        """Get all sessions belonging to a specific user."""
+        return self.repo.get_all_sessions(user_id=user_id)
 
     def cleanup_empty_sessions(self, exclude_session_id: Optional[str] = None) -> int:
         """Remove sessions with no messages."""

@@ -1,8 +1,25 @@
 """Application lifecycle management — startup and shutdown events."""
+import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from app.config.settings import get_settings
 from app.core.logger import logger
+
+
+def _prewarm():
+    """Eagerly initialize heavy singletons so the first request is fast."""
+    t0 = time.perf_counter()
+
+    from app.services.search_service import get_search_service
+    svc = get_search_service()
+    svc.qdrant.embedding_service.model          # triggers model load
+    dt_embed = time.perf_counter() - t0
+    logger.info(f"[prewarm] embedding model ready ({dt_embed:.1f}s)")
+
+    from app.agents.legal_agent import get_legal_agent
+    get_legal_agent()
+    dt_total = time.perf_counter() - t0
+    logger.info(f"[prewarm] LegalAgent + graph ready ({dt_total:.1f}s)")
 
 
 @asynccontextmanager
@@ -12,5 +29,8 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.app_name} v{settings.app_version}")
     logger.info(f"Debug mode: {settings.debug}")
     logger.info(f"Qdrant URL: {settings.qdrant_url}")
+
+    _prewarm()
+
     yield
     logger.info("Shutting down application")

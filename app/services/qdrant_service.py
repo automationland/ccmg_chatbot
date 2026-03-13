@@ -607,6 +607,56 @@ class QdrantManager:
             for point in response.points
         ]
 
+    def scroll_by_filter(
+        self,
+        filter_conditions: Dict[str, Any],
+        limit: int = 10,
+        collection_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieve documents by exact payload match (no vector search).
+
+        Use for exact article lookups where we know law_id + article_no.
+        Much faster than vector search — no embedding needed.
+
+        Args:
+            filter_conditions: Payload field matches (e.g. {"law_id": "LDS2015", "article_no": 158})
+            limit: Max results to return.
+            collection_name: Override collection name.
+
+        Returns:
+            List of matching documents with score=1.0 (exact match).
+        """
+        col = collection_name or self.collection_name
+
+        conditions = [
+            FieldCondition(key=key, match=MatchValue(value=value))
+            for key, value in filter_conditions.items()
+            if isinstance(value, (bool, int, str))
+        ]
+        if not conditions:
+            logger.warning(f"scroll_by_filter: no valid filter conditions from {filter_conditions}")
+            return []
+
+        records, _ = self.client.scroll(
+            collection_name=col,
+            scroll_filter=Filter(must=conditions),
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+        )
+
+        logger.info(f"scroll_by_filter: {len(records)} results for filters={filter_conditions}")
+        return [
+            {
+                'id': str(record.id),
+                'score': 1.0,
+                'content': record.payload.get('content', ''),
+                'metadata': {k: v for k, v in record.payload.items() if k != 'content'}
+            }
+            for record in records
+        ]
+
     def delete_collection(self, collection_name: Optional[str] = None):
         """Delete the collection."""
         col = collection_name or self.collection_name

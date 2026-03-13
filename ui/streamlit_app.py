@@ -407,7 +407,12 @@ elif page == "Chat Assistant":
                 if response.status_code == 200:
                     data = response.json()
                     answer = data.get("answer", "No answer provided.")
-                    citations = data.get("citations", [])
+                    # Sửa lại từ 'citations' thành 'sources' vì schema backend (ChatResponse) trả về key 'sources'
+                    citations = data.get("sources", [])
+                    
+                    # LƯU Ý QUAN TRỌNG: Cập nhật lại session_id từ backend
+                    if "session_id" in data:
+                        st.session_state["session_id"] = data["session_id"]
                     
                     # Display Answer
                     message_placeholder.markdown(answer)

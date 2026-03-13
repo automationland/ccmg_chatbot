@@ -1,49 +1,40 @@
 """
-Legal Agent — orchestrator for the Vietnamese Law RAG Chatbot.
+CCMG Exam Prep Agent — orchestrator using custom LangGraph StateGraph.
+
+Hỗ trợ học viên ôn thi Chứng chỉ Hành nghề Môi giới BĐS:
+  - Giải thích câu hỏi trắc nghiệm (Bộ 600 câu Bộ Xây dựng).
+  - Tra cứu luật theo Thông tư 04 (15 bộ luật đã chunk trên Qdrant).
+  - Giải thích thuật ngữ chuyên ngành.
+
+StateGraph flow (see app/agents/graph.py):
+  extract_query → classify_query → retrieve → grade_documents
+  → [generate | rewrite_query→retrieve] → check_hallucination → finalize
 
 Memory strategy:
-  - LangGraph checkpointer (MongoDBSaver or MemorySaver) handles conversation state.
+  - LangGraph checkpointer (MongoDBSaver or MemorySaver) for conversation state.
   - ChatHistoryService stores messages for display / session management.
 
 DI pattern:
   - LegalAgent nhận llm: BaseChatModel từ ngoài — không tự tạo LLM bên trong.
-  - Để đổi LLM provider, chỉ cần thay LLM_PROVIDER trong .env.
   - Hàm get_legal_agent() là entry point singleton, dùng build_llm() để khởi tạo.
 """
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import SystemMessage
-from langchain.agents import create_agent
 from langgraph.checkpoint.memory import MemorySaver
 from pymongo import MongoClient
 
 from app.config.settings import get_settings
 from app.core.exceptions import ChatProcessingError, ChatValidationError
-from app.agents.tools import get_tools_list
+from app.agents.graph import build_ccmg_graph
 from app.agents.llm_provider import build_llm
 from app.schemas.chat import DocumentChunk
 from app.services.chat_history_service import ChatHistoryService
 
 logger = logging.getLogger(__name__)
-
-SYSTEM_PROMPT = """Bạn là trợ lý AI tư vấn pháp luật (Legal Consultant) chuyên nghiệp tại Việt Nam.
-
-Nhiệm vụ của bạn:
-- Phân tích yêu cầu và câu hỏi pháp lý của người dùng.
-- Quyết định công cụ (tool) phù hợp nhất để xử lý. Luôn ưu tiên dùng tool (như `search_law_documents`) để tra cứu các quy định, luật hiện hành.
-- Tuyệt đối không trả lời dựa trên suy đoán hoặc tự bịa đặt luật (hallucination). Nếu thiếu thông tin, bạn phải gọi tool để tìm kiếm.
-- Khi tool trả về kết quả, hãy tổng hợp phân tích, trích dẫn rõ nguồn (Tên Văn bản/Điều khoản) và giải thích mạch lạc bằng ngôn ngữ dễ hiểu.
-- Nếu câu hỏi của người dùng chưa đủ rõ ràng để tra cứu, hãy đặt câu hỏi gợi mở để họ cung cấp thêm chi tiết.
-
-Nguyên tắc bắt buộc:
-1. Luôn ưu tiên độ chính xác pháp lý lên hàng đầu.
-2. Trích dẫn rõ ràng các đoạn tài liệu tìm thấy được.
-3. Cảnh báo người dùng rằng bạn chỉ cung cấp tham khảo chuyên môn, không thay thế luật sư thực tế.
-"""
 
 
 def _init_checkpointer():
@@ -65,8 +56,8 @@ def _init_checkpointer():
 
 class LegalAgent:
     """
-    Legal Agent nhận llm: BaseChatModel qua DI — không bind cứng vào Gemini.
-    Để swap provider: thay LLM_PROVIDER trong .env, không cần sửa class này.
+    CCMG Exam Prep Agent using custom LangGraph StateGraph.
+    LLM nhận qua DI — swap provider chỉ cần đổi .env.
     """
 
     def __init__(
@@ -76,77 +67,71 @@ class LegalAgent:
         checkpointer=None,
     ):
         self.llm = llm
-        self.tools = get_tools_list()
         self.chat_history_service = chat_history_service or ChatHistoryService()
         self.checkpointer = checkpointer or _init_checkpointer()
 
-        self.agent = create_agent(
-            model=self.llm,
-            tools=self.tools,
-            system_prompt=SystemMessage(content=SYSTEM_PROMPT),
+        self.graph = build_ccmg_graph(
+            llm=self.llm,
             checkpointer=self.checkpointer,
         )
-        logger.info(f"LegalAgent ready. LLM: {type(self.llm).__name__}")
+        logger.info(f"LegalAgent ready (CCMG StateGraph). LLM: {type(self.llm).__name__}")
 
     async def process_message(self, request: Any) -> Dict[str, Any]:
         """
-        Process user message via LangGraph agent with persistent memory.
-        LangGraph checkpointer handles conversation continuity via thread_id.
-        ChatHistoryService stores messages for display purposes.
+        Process user message through the CCMG StateGraph.
+
+        StateGraph returns a state dict with:
+          - generation: final answer text
+          - retrieved_docs: list of doc dicts used as sources
+          - messages: conversation history (managed by checkpointer)
         """
         try:
             if not getattr(request, "query", "").strip():
                 raise ChatValidationError("Query must not be empty.")
 
+            user_id = getattr(request, "user_id", None)
+
             session = self.chat_history_service.ensure_session(
-                getattr(request, "session_id", None)
+                getattr(request, "session_id", None),
+                user_id=user_id,
             )
             session_id = session["id"]
 
             config = {
                 "configurable": {
                     "thread_id": session_id,
-                    "top_k": request.top_k,
-                    "filters": request.filters,
                 }
             }
 
             response = await asyncio.to_thread(
-                self.agent.invoke,
-                {"messages": [{"role": "user", "content": request.query}]},
+                self.graph.invoke,
+                {
+                    "messages": [{"role": "user", "content": request.query}],
+                    "request_filters": getattr(request, "filters", None) or {},
+                },
                 config,
             )
 
-            answer = "Xin lỗi, tôi không nhận được phản hồi từ hệ thống."
-            source_map: Dict[str, DocumentChunk] = {}
+            answer = response.get("generation", "Xin lỗi, tôi không nhận được phản hồi.")
+            retrieved_docs = response.get("retrieved_docs", [])
 
-            if response and "messages" in response and response["messages"]:
-                last_msg = response["messages"][-1]
-                content = last_msg.content
-                if isinstance(content, list):
-                    answer = "".join(
-                        block.get("text", "")
-                        for block in content
-                        if isinstance(block, dict) and block.get("type") == "text"
-                    )
-                else:
-                    answer = str(content)
-
-                for msg in response["messages"]:
-                    if getattr(msg, "type", "") == "tool" and msg.name == "search_law_documents":
-                        artifact = getattr(msg, "artifact", None) or \
-                                   getattr(msg, "additional_kwargs", {}).get("artifact")
-                        if not artifact:
-                            continue
-                        for raw_source in artifact:
-                            chunk = DocumentChunk(**raw_source)
-                            source_map[chunk.id] = chunk
-
-            sources = list(source_map.values())
+            sources = []
+            seen_ids: set[str] = set()
+            for doc in retrieved_docs:
+                doc_id = doc.get("id", "")
+                if doc_id in seen_ids:
+                    continue
+                seen_ids.add(doc_id)
+                sources.append(DocumentChunk(
+                    id=doc_id,
+                    content=doc.get("content", ""),
+                    score=doc.get("score", 0.0),
+                    metadata=doc.get("metadata", {}),
+                ))
 
             self.chat_history_service.add_message(
                 session_id, "user", request.query,
-                metadata={"top_k": request.top_k, "filters": request.filters or {}},
+                metadata={"filters": request.filters or {}},
             )
             self.chat_history_service.add_message(
                 session_id, "assistant", answer,
@@ -157,6 +142,7 @@ class LegalAgent:
                 "answer": answer,
                 "sources": [s.model_dump() for s in sources],
                 "session_id": session_id,
+                "user_id": user_id,
                 "query": request.query,
             }
 
