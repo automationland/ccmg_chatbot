@@ -15,10 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements-backend.txt /app/requirements-backend.txt
 
-# Force CPU-only torch to avoid huge CUDA wheels on VPS.
-RUN pip install --upgrade pip && \
-    pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1+cpu" && \
-    pip install -r /app/requirements-backend.txt
+RUN pip install --upgrade pip && pip install -r /app/requirements-backend.txt
 
 # Backend only
 COPY app /app/app
