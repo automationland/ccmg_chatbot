@@ -13,6 +13,8 @@ app = FastAPI(
     description="RAG Chatbot API with FastAPI and Qdrant",
     docs_url="/docs",
     redoc_url="/redoc",
+    openapi_url="/openapi.json",
+    root_path=settings.root_path,
     lifespan=lifespan,
 )
 

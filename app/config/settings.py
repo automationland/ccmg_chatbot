@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     debug: bool = True
     host: str = "0.0.0.0"
     port: int = 8000
+    root_path: str = ""
 
     # CORS — dùng ["*"] cho local dev; đặt origin cụ thể khi production
     allowed_origins: List[str] = ["*"]
