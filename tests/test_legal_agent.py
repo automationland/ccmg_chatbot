@@ -164,8 +164,14 @@ def test_process_message_isolates_unrelated_sessions(monkeypatch):
     result_b = asyncio.run(agent.process_message(SimpleNamespace(query="B", session_id=None, filters=None)))
 
     assert result_a["session_id"] != result_b["session_id"]
-    assert fake_graph.calls[0][0] == {"messages": [{"role": "user", "content": "A"}]}
-    assert fake_graph.calls[1][0] == {"messages": [{"role": "user", "content": "B"}]}
+    assert fake_graph.calls[0][0] == {
+        "messages": [{"role": "user", "content": "A"}],
+        "request_filters": {},
+    }
+    assert fake_graph.calls[1][0] == {
+        "messages": [{"role": "user", "content": "B"}],
+        "request_filters": {},
+    }
 
 
 def test_process_message_reuses_existing_session(monkeypatch):

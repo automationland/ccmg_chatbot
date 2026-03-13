@@ -230,3 +230,7 @@ pytest tests/
 - [Môi trường Vector Query Qdrant](https://qdrant.tech/documentation/)
 - [Nền tảng NoSQL Document MongoDB](https://www.mongodb.com/docs/)
 - [Gemini Flash Multimodal AI](https://ai.google.dev/)
+
+docker build -t ccmg-backend:latest .
+docker rm -f ccmg-backend
+docker run -d --name ccmg-backend -p 8000:8000 --env-file .env ccmg-backend:latest

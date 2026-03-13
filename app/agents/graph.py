@@ -156,6 +156,22 @@ def _extract_law_id(text: str) -> Optional[str]:
     return None
 
 
+def _log_llm_usage(response: Any, node_name: str) -> None:
+    """
+    Log token usage if provider returns usage metadata.
+
+    For Gemini via LangChain, usage is often in:
+      - response.usage_metadata, or
+      - response.response_metadata["usage_metadata"].
+    """
+    usage = getattr(response, "usage_metadata", None)
+    if not usage:
+        response_metadata = getattr(response, "response_metadata", None) or {}
+        usage = response_metadata.get("usage_metadata")
+    if usage:
+        logger.info(f"[{node_name}] usage={usage}")
+
+
 # ─── Node 1: extract_query (no LLM) ──────────────────────────────────────────
 
 def extract_query(state: CCMGState) -> dict:
@@ -347,6 +363,7 @@ def _build_rewrite_query(llm: BaseChatModel):
         )
 
         response = llm.invoke([{"role": "user", "content": prompt}])
+        _log_llm_usage(response, "rewrite")
         rewritten = response.content if isinstance(response.content, str) else str(response.content)
         rewritten = rewritten.strip()
 
@@ -397,6 +414,7 @@ def _build_generate(llm: BaseChatModel):
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
         ])
+        _log_llm_usage(response, "generate")
 
         content = response.content
         if isinstance(content, list):
@@ -426,6 +444,7 @@ def _build_generate_greeting(llm: BaseChatModel):
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
             {"role": "user", "content": query},
         ])
+        _log_llm_usage(response, "generate_greeting")
 
         content = response.content
         if isinstance(content, list):
