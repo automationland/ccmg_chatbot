@@ -1,0 +1,38 @@
+# FastAPI Framework
+fastapi==0.135.1
+uvicorn[standard]==0.41.0
+pydantic==2.12.5
+pydantic-settings==2.13.1
+
+# Vector Database
+qdrant-client==1.17.0
+pymongo==4.15.4
+
+# LLM Integration
+google-genai==1.65.0
+langchain==1.2.10
+langchain-community==0.4.1
+langchain-google-genai==3.2.0
+langgraph==1.0.3
+langgraph.checkpoint.mongodb
+
+# Data Processing
+pandas==2.3.3
+numpy==2.4.2
+
+# Text Processing & Embeddings
+sentence-transformers==5.2.3
+fastembed==0.7.3
+
+# Utilities
+python-dotenv==1.2.2
+python-multipart==0.0.22
+aiofiles==25.1.0
+
+# Logging
+loguru==0.7.3
+
+# Document Processing
+python-docx==1.2.0
+PyPDF2==3.0.1
+python-magic==0.4.27
