@@ -337,7 +337,11 @@ def _build_rewrite_query(llm: BaseChatModel):
 
         prompt = (
             "Viết lại câu hỏi sau để tối ưu cho việc tìm kiếm trong cơ sở dữ liệu "
-            "pháp luật bất động sản Việt Nam. Tập trung vào từ khóa pháp lý chính.\n"
+            "pháp luật bất động sản Việt Nam. Tập trung vào từ khóa pháp lý chính. "
+            "LƯU Ý QUAN TRỌNG: Hãy dịch/mở rộng tất cả các từ viết tắt phổ biến trong ngành luật thành từ đầy đủ "
+            "(ví dụ: GCN -> Giấy chứng nhận, SDĐ -> sử dụng đất, BĐS -> bất động sản, NĐ -> Nghị định, "
+            "TT -> Thông tư, UBND -> Ủy ban nhân dân, HĐND -> Hội đồng nhân dân, DN -> doanh nghiệp, v.v.) "
+            "vì cơ sở dữ liệu lưu toàn văn từ đầy đủ.\n"
             "Chỉ trả về câu hỏi đã viết lại, không giải thích.\n\n"
             f"Câu hỏi gốc: {query}"
         )
