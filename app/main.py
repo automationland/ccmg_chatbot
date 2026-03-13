@@ -6,6 +6,7 @@ from app.config.settings import get_settings
 from app.core.lifespan import lifespan
 
 settings = get_settings()
+openapi_ui_url = f"{settings.root_path.rstrip('/')}/openapi.json" if settings.root_path else "/openapi.json"
 
 app = FastAPI(
     title=settings.app_name,
@@ -15,6 +16,7 @@ app = FastAPI(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
     root_path=settings.root_path,
+    swagger_ui_parameters={"url": openapi_ui_url},
     lifespan=lifespan,
 )
 
