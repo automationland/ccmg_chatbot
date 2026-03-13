@@ -1,28 +1,32 @@
 """
 Custom LangGraph StateGraph for the CCMG Exam Prep Agent.
 
-Optimized flow (1 LLM call in happy path):
+Optimized flow with LLM summarization memory:
 
   extract_query → classify_query ─── greeting ──► generate_greeting → finalize → END
                                   │
                                   └── mcq/lookup/concept
                                           │
                                           ▼
-                                       retrieve → grade_documents (heuristic, no LLM)
+                                      retrieve → grade_documents (heuristic, no LLM)
                                                         │
                                            relevant ────┤──── irrelevant + retry<1
                                               │                     │
                                               ▼                     ▼
-                                          generate          rewrite_query (LLM)
+                                   summarize_history       rewrite_query (LLM)
+                                          (LLM)                    │
+                                              │                    │
+                                              ▼                    └──► retrieve (loop)
+                                          generate
                                               │                     │
-                                              ▼                     └──► retrieve (loop)
+                                              ▼
                                           finalize
                                               │
                                               ▼
                                              END
 
 LLM calls per request:
-  - Happy path (MCQ/concept with good docs): 1 call (generate)
+  - Happy path (MCQ/concept with good docs): 1-2 calls (summarize if needed + generate)
   - Greeting: 1 call (generate_greeting)
   - Bad retrieval: 2 calls (rewrite_query + generate)
 """
@@ -48,6 +52,10 @@ SCORE_DROP_MARGIN = 0.10
 ABSOLUTE_MIN_SCORE = 0.55
 MIN_KEEP_DOCS = 3
 GRADE_TOP1_MIN = 0.75
+HISTORY_MAX_MESSAGES = 6
+HISTORY_SUMMARY_TRIGGER = 12
+HISTORY_SUMMARY_ITEMS = 6
+HISTORY_SUMMARY_MAX_LINE_CHARS = 200
 
 # ─── Law ID extraction patterns ───────────────────────────────────────────────
 # Year is optional — CCMG database chỉ có 1 version mỗi luật.
@@ -145,6 +153,7 @@ class CCMGState(TypedDict):
     docs_relevant: bool
     retrieval_retry: int
     request_filters: dict          # metadata filters passed from ChatRequest
+    conversation_summary: str      # rolling LLM-generated summary
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -170,6 +179,57 @@ def _log_llm_usage(response: Any, node_name: str) -> None:
         usage = response_metadata.get("usage_metadata")
     if usage:
         logger.info(f"[{node_name}] usage={usage}")
+
+
+def _normalize_message(msg: Any) -> tuple[Optional[str], str]:
+    """
+    Normalize LangChain/dict message to (role, text).
+    role: "user" | "assistant" | None
+    """
+    role = None
+    content = ""
+
+    if hasattr(msg, "content"):
+        content = str(getattr(msg, "content", "") or "")
+        msg_type = str(getattr(msg, "type", "") or "").lower()
+        if msg_type == "human":
+            role = "user"
+        elif msg_type == "ai":
+            role = "assistant"
+    elif isinstance(msg, dict):
+        content = str(msg.get("content", "") or "")
+        msg_role = str(msg.get("role", "") or "").lower()
+        if msg_role == "user":
+            role = "user"
+        elif msg_role == "assistant":
+            role = "assistant"
+
+    return role, content.strip()
+
+
+def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
+    """
+    Build compact conversation memory from persisted thread messages.
+
+    Returns:
+      - summary text for old messages (may be empty)
+      - recent messages list[(role, content)] capped by HISTORY_MAX_MESSAGES
+    """
+    normalized: list[tuple[str, str]] = []
+    for msg in messages:
+        role, content = _normalize_message(msg)
+        if role and content:
+            normalized.append((role, content))
+
+    # Exclude current user query if it is the last message in state
+    if normalized and normalized[-1][0] == "user" and normalized[-1][1] == (current_query or "").strip():
+        normalized = normalized[:-1]
+
+    if not normalized:
+        return "", []
+
+    recent = normalized[-HISTORY_MAX_MESSAGES:]
+    return "", recent
 
 
 # ─── Node 1: extract_query (no LLM) ──────────────────────────────────────────
@@ -385,15 +445,89 @@ def _build_rewrite_query(llm: BaseChatModel):
     return rewrite_query
 
 
-# ─── Node 6: generate (LLM — main call) ──────────────────────────────────────
+# ─── Node 6: summarize_history (LLM) ─────────────────────────────────────────
+
+def _build_summarize_history(llm: BaseChatModel):
+    def summarize_history(state: CCMGState) -> dict:
+        """
+        Build/update rolling conversation summary using LLM.
+
+        Triggered before generation. If history is short, keep existing summary unchanged.
+        """
+        query = state.get("query", "")
+        messages = state.get("messages", [])
+        existing_summary = (state.get("conversation_summary") or "").strip()
+
+        _, recent_history = _build_history_context(messages, query)
+
+        normalized: list[tuple[str, str]] = []
+        for msg in messages:
+            role, content = _normalize_message(msg)
+            if role and content:
+                normalized.append((role, content))
+
+        if normalized and normalized[-1][0] == "user" and normalized[-1][1] == (query or "").strip():
+            normalized = normalized[:-1]
+
+        if len(normalized) <= HISTORY_SUMMARY_TRIGGER:
+            logger.info("[summarize] skipped (history below trigger)")
+            return {}
+
+        older = normalized[:-HISTORY_MAX_MESSAGES]
+        brief = older[-HISTORY_SUMMARY_ITEMS:]
+        if not brief:
+            logger.info("[summarize] skipped (no older turns to summarize)")
+            return {}
+
+        lines = [
+            f"- {'User' if role == 'user' else 'Assistant'}: {content[:HISTORY_SUMMARY_MAX_LINE_CHARS]}"
+            for role, content in brief
+        ]
+        history_block = "\n".join(lines)
+
+        prompt = (
+            "Bạn đang làm nhiệm vụ tóm tắt hội thoại để duy trì ngữ cảnh cho chatbot pháp lý.\n"
+            "Hãy tạo tóm tắt ngắn gọn (3-6 bullet), giữ lại:\n"
+            "- Văn bản luật/điều khoản đã tra cứu\n"
+            "- Sở thích yêu cầu của người học (ví dụ: giải thích dễ hiểu)\n"
+            "- Các kết luận pháp lý đã nêu\n"
+            "- Câu hỏi đang theo dõi dở\n"
+            "Không thêm thông tin mới, không suy diễn.\n\n"
+            f"Tóm tắt hiện có (nếu có):\n{existing_summary or '(chưa có)'}\n\n"
+            f"Hội thoại cũ cần gộp thêm:\n{history_block}\n\n"
+            "Trả về duy nhất phần tóm tắt cập nhật bằng tiếng Việt."
+        )
+
+        response = llm.invoke([{"role": "user", "content": prompt}])
+        _log_llm_usage(response, "summarize")
+        new_summary = response.content if isinstance(response.content, str) else str(response.content)
+        new_summary = new_summary.strip()
+
+        if not new_summary:
+            logger.info("[summarize] empty summary from model, keep existing")
+            return {}
+
+        logger.info(f"[summarize] updated summary length={len(new_summary)} chars")
+        return {"conversation_summary": new_summary}
+
+    return summarize_history
+
+
+# ─── Node 7: generate (LLM — main call) ──────────────────────────────────────
 
 def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
         """LLM generates the answer using retrieved context + CCMG prompt."""
         query = state["query"]
         docs = state.get("retrieved_docs", [])
+        messages = state.get("messages", [])
+        conversation_summary = (state.get("conversation_summary") or "").strip()
 
-        logger.info(f"[generate] query='{query[:80]}' | context_docs={len(docs)}")
+        _, recent_history = _build_history_context(messages, query)
+        logger.info(
+            f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
+            f"| history_recent={len(recent_history)} | has_history_summary={bool(conversation_summary)}"
+        )
 
         context_parts = []
         for i, doc in enumerate(docs):
@@ -405,7 +539,19 @@ def _build_generate(llm: BaseChatModel):
 
         context = "\n\n".join(context_parts) if context_parts else "(Không tìm thấy tài liệu liên quan)"
 
+        history_lines = []
+        for role, content in recent_history:
+            prefix = "User" if role == "user" else "Assistant"
+            history_lines.append(f"{prefix}: {content}")
+        history_text = "\n".join(history_lines) if history_lines else "(Không có ngữ cảnh trước đó)"
+
+        history_section = ""
+        if conversation_summary:
+            history_section += f"Tóm tắt ngữ cảnh trước đó:\n{conversation_summary}\n\n"
+        history_section += f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
+
         user_content = (
+            f"{history_section}\n\n"
             f"Tài liệu pháp luật liên quan:\n{context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
@@ -479,13 +625,13 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
     return target
 
 
-def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"]:
+def route_after_grading(state: CCMGState) -> Literal["summarize_history", "rewrite_query"]:
     if state.get("docs_relevant", False):
-        logger.info("[route] grade → generate (docs relevant)")
-        return "generate"
+        logger.info("[route] grade → summarize_history (docs relevant)")
+        return "summarize_history"
     if state.get("retrieval_retry", 0) >= 1:
-        logger.info("[route] grade → generate (max retries reached)")
-        return "generate"
+        logger.info("[route] grade → summarize_history (max retries reached)")
+        return "summarize_history"
     logger.info("[route] grade → rewrite_query (docs irrelevant, will retry)")
     return "rewrite_query"
 
@@ -502,6 +648,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_node("retrieve", retrieve)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
+    graph.add_node("summarize_history", _build_summarize_history(llm))
     graph.add_node("generate", _build_generate(llm))
     graph.add_node("generate_greeting", _build_generate_greeting(llm))
     graph.add_node("finalize", finalize)
@@ -512,6 +659,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_edge("retrieve", "grade_documents")
     graph.add_conditional_edges("grade_documents", route_after_grading)
     graph.add_edge("rewrite_query", "retrieve")
+    graph.add_edge("summarize_history", "generate")
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
     graph.add_edge("finalize", END)
