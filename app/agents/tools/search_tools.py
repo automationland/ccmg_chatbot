@@ -134,11 +134,9 @@ def lookup_exact_article(
         if point_letter is not None:
             filters["point_letter"] = point_letter
 
-        response = search_service.search(
-            query=f"Điều {article_no}",
-            top_k=CHAT_TOP_K,
+        response = search_service.lookup_by_filter(
             filters=filters,
-            search_type=CHAT_SEARCH_TYPE,
+            limit=CHAT_TOP_K,
         )
 
         if not response.results:

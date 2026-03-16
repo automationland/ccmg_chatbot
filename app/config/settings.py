@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     hybrid_prefetch_limit_multiplier: int = 3
     top_k: int = 5
     max_tokens: int = 1000
-    temperature: float = 0.7
+    temperature: float = 0.15
 
     # Output directories
     data_dir: str = "data"

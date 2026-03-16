@@ -224,13 +224,28 @@ curl -X POST http://localhost:8000/data/ingest-law \
 pytest tests/
 ```
 
-## Tài nguyên kỹ thuật Platform
+## Tài liệu chi tiết
 
-- [Nền tảng API cấp cao FastAPI](https://fastapi.tiangolo.com/)
-- [Môi trường Vector Query Qdrant](https://qdrant.tech/documentation/)
-- [Nền tảng NoSQL Document MongoDB](https://www.mongodb.com/docs/)
-- [Gemini Flash Multimodal AI](https://ai.google.dev/)
+Xem [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) để hiểu toàn bộ kiến trúc dự án, bao gồm:
 
+- Agent architecture (LangGraph StateGraph, nodes, routing, prompts)
+- Bộ dữ liệu luật (~5,340 chunks từ 15+ văn bản luật)
+- Hybrid search pipeline (dense + BM25 + ColBERT)
+- Luồng xử lý end-to-end
+- Cấu hình đầy đủ
+
+## Docker
+
+```bash
 docker build -t ccmg-backend:latest .
 docker rm -f ccmg-backend
 docker run -d --name ccmg-backend -p 8000:8000 --env-file .env ccmg-backend:latest
+```
+
+## Tài nguyên kỹ thuật
+
+- [FastAPI](https://fastapi.tiangolo.com/)
+- [Qdrant](https://qdrant.tech/documentation/)
+- [MongoDB](https://www.mongodb.com/docs/)
+- [LangGraph](https://langchain-ai.github.io/langgraph/)
+- [Sentence-Transformers](https://www.sbert.net/)

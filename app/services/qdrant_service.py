@@ -373,7 +373,7 @@ class QdrantManager:
 
     def _create_law_payload_indexes(self, collection_name: str):
         """Tạo payload indexes để tối ưu search theo metadata pháp điển."""
-        keyword_fields = ['law_id', 'law_no', 'law_title', 'chapter', 'section',
+        keyword_fields = ['chunk_id', 'law_id', 'law_no', 'law_title', 'chapter', 'section',
                           'article_title', 'point_letter', 'exact_citation', 'signer']
         integer_fields = ['article_no', 'clause_no', 'chapter_number']
 
@@ -638,13 +638,21 @@ class QdrantManager:
             logger.warning(f"scroll_by_filter: no valid filter conditions from {filter_conditions}")
             return []
 
-        records, _ = self.client.scroll(
-            collection_name=col,
-            scroll_filter=Filter(must=conditions),
-            limit=limit,
-            with_payload=True,
-            with_vectors=False,
-        )
+        try:
+            records, _ = self.client.scroll(
+                collection_name=col,
+                scroll_filter=Filter(must=conditions),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+        except Exception as e:
+            logger.error(f"Qdrant scroll failed: {e}")
+            if hasattr(e, "status_code"):
+                logger.error(f"Status code: {e.status_code}")
+            if hasattr(e, "content"):
+                logger.error(f"Response content: {e.content}")
+            raise
 
         logger.info(f"scroll_by_filter: {len(records)} results for filters={filter_conditions}")
         return [

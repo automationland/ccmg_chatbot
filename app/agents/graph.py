@@ -25,9 +25,15 @@ Optimized flow with LLM summarization memory:
                                               ▼
                                              END
 
+Classification: cascaded regex → LLM fallback
+  - greeting / mcq / lookup / legal-keyword concept: regex only (0 LLM calls)
+  - ambiguous query (no regex match): 1 small LLM call to classify concept vs general_chat
+
 LLM calls per request:
   - Happy path (MCQ/concept with good docs): 1-2 calls (summarize if needed + generate)
+  - Ambiguous query: +1 classify call
   - Greeting: 1 call (generate_greeting)
+  - Off-topic: 1 call (classify only, no retrieval)
   - Bad retrieval: 2 calls (rewrite_query + generate)
 """
 
@@ -46,12 +52,14 @@ from app.services.search_service import get_search_service
 logger = logging.getLogger(__name__)
 
 # ─── Retrieval & scoring constants ─────────────────────────────────────────────
-CHAT_SEARCH_TYPE = "dense"
-CHAT_TOP_K = 10
-SCORE_DROP_MARGIN = 0.10
+CHAT_SEARCH_TYPE = "hybrid"
+CHAT_TOP_K = 15
+SCORE_DROP_MARGIN_COSINE = 0.20
+SCORE_DROP_MARGIN_RERANK = 1.5
 ABSOLUTE_MIN_SCORE = 0.55
-MIN_KEEP_DOCS = 3
-GRADE_TOP1_MIN = 0.75
+MIN_KEEP_DOCS = 5
+GRADE_TOP1_MIN_COSINE = 0.70
+GRADE_TOP1_MIN_RERANK = 4.5
 HISTORY_MAX_MESSAGES = 6
 HISTORY_SUMMARY_TRIGGER = 12
 HISTORY_SUMMARY_ITEMS = 6
@@ -140,13 +148,43 @@ _GREETING_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_LEGAL_KEYWORDS = re.compile(
+    r"(?:lu[aâậ]t|[dđ]i[eêề]u|kho[aả]n|[dđ]i[eể]m|ngh[iị]\s*[dđ][iị]nh|th[oô]ng\s*t[uư]"
+    r"|b[aấ]t\s*[dđ][oộ]ng\s*s[aả]n|[dđ][aấ]t\s*[dđ]ai"
+    r"|nh[aà]\s*[oở]|x[aâ]y\s*d[uự]ng|m[oô]i\s*gi[oớ]i|kinh\s*doanh|thu[eế]|d[aâ]n\s*s[uự]|[dđ][aầ]u\s*t[uư]"
+    r"|r[uử]a\s*ti[eề]n|ch[uứ]ng\s*ch[iỉ]|h[aà]nh\s*ngh[eề]|ccmg|s[aá]t\s*h[aạ]ch|[oô]n\s*thi"
+    r"|quy[eề]n\s*s[uử]\s*d[uụ]ng|s[oở]\s*h[uữ]u|chuy[eể]n\s*nh[uượ]ng|cho\s*thu[eê]|th[eế]\s*ch[aấ]p"
+    r"|gi[aấ]y\s*ch[uứ]ng\s*nh[aậ]n|quy\s*ho[aạ]ch|b[oồ]i\s*th[uườ]ng|gi[aả]i\s*ph[oó]ng|t[aá]i\s*[dđ][iị]nh\s*c[uư]"
+    r"|[dđ][aă]ng\s*k[yý]|c[aấ]p\s*ph[eé]p|h[oợ]p\s*[dđ][oồ]ng|giao\s*d[iị]ch|c[oô]ng\s*ch[uứ]ng"
+    r"|s[aà]n\s*giao\s*d[iị]ch|d[uự]\s*[aá]n|ph[aâ]n\s*l[oô]|t[aá]ch\s*th[uử]a"
+    r"|tr[aắ]c\s*nghi[eệ]m|c[aâ]u\s*h[oỏ]i\s*thi|[dđ][eề]\s*thi|[dđ][aá]p\s*[aá]n"
+    r"|b[aả]ng\s*gi[aá]\s*[dđ][aấ]t|gi[aá]\s*[dđ][aấ]t|[dđ][iị]nh\s*gi[aá]|thu\s*h[oồ]i"
+    r"|ph[aá]p\s*lu[aậ]t|ph[aá]p\s*l[yý]|quy\s*[dđ][iị]nh|v[aă]n\s*b[aả]n"
+    r"|t[oổ]\s*ch[uứ]c|c[aá]\s*nh[aâ]n|doanh\s*nghi[eệ]p|ng[uườ]i\s*n[uướ]c\s*ngo[aà]i"
+    r"|th[uừ]a\s*k[eế]|di\s*ch[uú]c|t[aặ]ng\s*cho|mua\s*b[aá]n"
+    r"|ban\s*h[aà]nh|[aá]p\s*d[uụ]ng|th[oờ]i\s*gian|hi[eệ]u\s*l[uực]|th[oờ]i\s*h[aạ]n"
+    r"|th[uủ]\s*t[uục]|h[oồ]\s*s[oơ]|tr[aá]ch\s*nhi[eệ]m|ngh[iĩ]a\s*v[uụ]"
+    r"|LKDBDS|LNO|LDD|LDS|LDT|LXD|LCRT|LTHUE"
+    r"|[dđ][oộ]ng\s*s[aả]n|t[aà]i\s*s[aả]n)",
+    re.IGNORECASE,
+)
+
+_FOLLOWUP_REF_PATTERNS = re.compile(
+    r"\b("
+    r"nó|đó|này|kia|ấy|như vậy|vậy|trên|dưới|tiếp theo|còn lại|thế còn|"
+    r"ý trước|nội dung trên|quy định này|trường hợp này|trường hợp đó|"
+    r"họ|ông ấy|bà ấy|việc đó|điều đó"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 # ─── State ─────────────────────────────────────────────────────────────────────
 
 class CCMGState(TypedDict):
     messages: Annotated[list, add_messages]
     query: str
-    query_type: str                # "greeting" | "mcq" | "lookup" | "concept"
+    query_type: str                # "greeting" | "mcq" | "lookup" | "concept" | "general_chat"
     search_params: dict
     retrieved_docs: list[dict]
     generation: str
@@ -154,6 +192,7 @@ class CCMGState(TypedDict):
     retrieval_retry: int
     request_filters: dict          # metadata filters passed from ChatRequest
     conversation_summary: str      # rolling LLM-generated summary
+    is_followup: bool              # force rewrite for follow-up context
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -249,39 +288,110 @@ def extract_query(state: CCMGState) -> dict:
     return {"query": query, "retrieval_retry": 0}
 
 
-# ─── Node 2: classify_query (no LLM — heuristic) ─────────────────────────────
+# ─── Node 2: classify_query (cascaded: regex → LLM fallback) ─────────────────
 
-def classify_query(state: CCMGState) -> dict:
-    """Classify query type: greeting / mcq / lookup / concept."""
-    query = state["query"]
-    query_stripped = query.strip()
+_CLASSIFY_PROMPT = (
+    "Bạn là bộ phân loại intent cho chatbot ôn thi Chứng chỉ Hành nghề Môi giới BĐS (CCMG).\n"
+    "Phạm vi chatbot: pháp luật bất động sản, đất đai, nhà ở, xây dựng, thuế BĐS, "
+    "kinh doanh BĐS, môi giới, rửa tiền, dân sự liên quan BĐS, đầu tư, "
+    "và ôn thi/trắc nghiệm sát hạch CCMG.\n\n"
+    "Phân loại câu hỏi sau thành MỘT trong hai loại:\n"
+    "- concept: câu hỏi thuộc phạm vi pháp luật/BĐS/ôn thi dù không chứa từ khóa rõ ràng\n"
+    "- general_chat: câu hỏi ngoài phạm vi (thời tiết, nấu ăn, lập trình, giải trí, ...)\n\n"
+    "Chỉ trả về DUY NHẤT một từ: concept hoặc general_chat\n\n"
+    "Câu hỏi: {query}"
+)
 
-    if len(query_stripped) < 50 and _GREETING_PATTERNS.search(query_stripped):
-        logger.info(f"[classify] type=greeting | query='{query_stripped}'")
-        return {"query_type": "greeting", "search_params": {}}
 
-    if re.search(r'(?:[Cc]âu)\s*\d+', query) or re.search(r'[A-D]\.\s', query):
-        logger.info(f"[classify] type=mcq | query='{query[:80]}'")
-        return {"query_type": "mcq", "search_params": {}}
+def _build_classify_query(llm: BaseChatModel):
+    def classify_query(state: CCMGState) -> dict:
+        """Cascaded classifier: regex for clear patterns, LLM for ambiguous queries."""
+        query = state["query"]
+        query_stripped = query.strip()
 
-    lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)
-    if lookup_match:
-        article_no = int(lookup_match.group(1))
-        law_id = _extract_law_id(query)
-        params: dict[str, Any] = {"article_no": article_no}
-        if law_id:
-            params["law_id"] = law_id
-        clause_match = re.search(r'[Kk]hoản\s+(\d+)', query)
-        if clause_match:
-            params["clause_no"] = int(clause_match.group(1))
-        point_match = re.search(r'[Đđ]iểm\s+([a-zA-ZđĐ])\b', query)
-        if point_match:
-            params["point_letter"] = point_match.group(1).lower()
-        logger.info(f"[classify] type=lookup | params={params} | query='{query[:80]}'")
-        return {"query_type": "lookup", "search_params": params}
+        # ── Tầng 1: Regex — greeting ─────────────────────────────────────
+        if len(query_stripped) < 50 and _GREETING_PATTERNS.search(query_stripped):
+            logger.info(f"[classify:regex] type=greeting | query='{query_stripped}'")
+            return {"query_type": "greeting", "search_params": {}}
 
-    logger.info(f"[classify] type=concept | query='{query[:80]}'")
-    return {"query_type": "concept", "search_params": {}}
+        # ── Tầng 1: Regex — mcq ──────────────────────────────────────────
+        if re.search(r'(?:[Cc]âu)\s*\d+', query) or re.search(r'[A-D]\.\s', query):
+            logger.info(f"[classify:regex] type=mcq | query='{query[:80]}'")
+            return {"query_type": "mcq", "search_params": {}}
+
+        # ── Tầng 1: Regex — lookup (Điều/Khoản/Điểm) ────────────────────
+        lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)
+        if lookup_match:
+            article_no = int(lookup_match.group(1))
+            law_id = _extract_law_id(query)
+            params: dict[str, Any] = {"article_no": article_no}
+            if law_id:
+                params["law_id"] = law_id
+            clause_match = re.search(r'[Kk]hoản\s+(\d+)', query)
+            if clause_match:
+                params["clause_no"] = int(clause_match.group(1))
+            point_match = re.search(r'[Đđ]iểm\s+([a-zA-ZđĐ])\b', query)
+            if point_match:
+                params["point_letter"] = point_match.group(1).lower()
+            logger.info(f"[classify:regex] type=lookup | params={params} | query='{query[:80]}'")
+            return {"query_type": "lookup", "search_params": params}
+
+        # ── Tầng 1: Regex — legal keywords → fast concept ────────────────
+        has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))
+        has_history = len(state.get("messages", [])) > 1
+        has_followup_ref = bool(_FOLLOWUP_REF_PATTERNS.search(query_stripped))
+        is_context_dependent_followup = has_history and (has_followup_ref or not has_legal_kw)
+
+        if has_legal_kw:
+            logger.info(
+                f"[classify:regex] type=concept | is_followup={is_context_dependent_followup} "
+                f"| query='{query[:80]}'"
+            )
+            return {
+                "query_type": "concept",
+                "search_params": {},
+                "is_followup": is_context_dependent_followup,
+            }
+
+        # ── Tầng 2: LLM fallback — concept vs general_chat ───────────────
+        try:
+            response = llm.invoke([{
+                "role": "user",
+                "content": _CLASSIFY_PROMPT.format(query=query_stripped[:200]),
+            }])
+            _log_llm_usage(response, "classify")
+            raw = response.content if isinstance(response.content, str) else str(response.content)
+            raw = raw.strip().lower()
+
+            if "concept" in raw:
+                llm_intent = "concept"
+            elif "general_chat" in raw:
+                llm_intent = "general_chat"
+            else:
+                llm_intent = "general_chat"
+
+            logger.info(
+                f"[classify:llm] type={llm_intent} | raw='{raw[:60]}' "
+                f"| is_followup={is_context_dependent_followup} | query='{query[:80]}'"
+            )
+
+            if llm_intent == "concept":
+                return {
+                    "query_type": "concept",
+                    "search_params": {},
+                    "is_followup": is_context_dependent_followup,
+                }
+            return {"query_type": "general_chat", "search_params": {}}
+
+        except Exception as exc:
+            logger.warning(f"[classify:llm] failed ({exc}), defaulting to concept")
+            return {
+                "query_type": "concept",
+                "search_params": {},
+                "is_followup": is_context_dependent_followup,
+            }
+
+    return classify_query
 
 
 # ─── Node 3: retrieve (no LLM — Qdrant) ──────────────────────────────────────
@@ -299,7 +409,7 @@ def retrieve(state: CCMGState) -> dict:
     if not merged_filters:
         merged_filters = None
 
-    def _log_top(docs, n=3):
+    def _log_top(docs, n=5):
         for i, d in enumerate(docs[:n]):
             meta = d["metadata"]
             s = d.get("score")
@@ -308,7 +418,9 @@ def retrieve(state: CCMGState) -> dict:
                         f"{meta.get('law_id','')} {meta.get('exact_citation','')} | "
                         f"content='{d['content'][:80]}...'")
 
-    # ── Lookup: filtered dense search → scroll fallback ───────────────────
+    search_type = CHAT_SEARCH_TYPE
+
+    # ── Lookup: filtered search → scroll fallback ─────────────────────────
     if query_type == "lookup" and search_params.get("article_no"):
         logger.info(f"[retrieve:lookup] query='{query[:100]}' | filters={merged_filters}")
 
@@ -316,11 +428,11 @@ def retrieve(state: CCMGState) -> dict:
             query=query,
             top_k=CHAT_TOP_K,
             filters=merged_filters,
-            search_type=CHAT_SEARCH_TYPE,
+            search_type=search_type,
         )
 
         if not response.results:
-            logger.info("[retrieve:lookup] dense empty → scroll fallback")
+            logger.info("[retrieve:lookup] search empty → scroll fallback")
             response = search_service.lookup_by_filter(
                 filters=search_params,
                 limit=CHAT_TOP_K,
@@ -339,44 +451,110 @@ def retrieve(state: CCMGState) -> dict:
         _log_top(docs)
         return {"retrieved_docs": docs}
 
-    # ── Semantic: dense + adaptive score filtering ────────────────────────
-    logger.info(f"[retrieve:dense] query='{query[:100]}' | top_k={CHAT_TOP_K} | "
+    # ── Semantic: hybrid + adaptive score filtering ───────────────────────
+    logger.info(f"[retrieve:{search_type}] query='{query[:100]}' | top_k={CHAT_TOP_K} | "
                 f"filters={merged_filters}")
 
     response = search_service.search(
         query=query,
         top_k=CHAT_TOP_K,
         filters=merged_filters,
-        search_type=CHAT_SEARCH_TYPE,
+        search_type=search_type,
     )
 
     if not response.results:
-        logger.info("[retrieve:dense] no results")
+        logger.info(f"[retrieve:{search_type}] no results")
         return {"retrieved_docs": []}
 
     raw_scores = [c.score for c in response.results if c.score is not None]
     if raw_scores:
-        logger.info(f"[retrieve:dense] raw={len(response.results)} | "
+        logger.info(f"[retrieve:{search_type}] raw={len(response.results)} | "
                     f"scores: min={min(raw_scores):.3f} max={max(raw_scores):.3f} "
                     f"avg={sum(raw_scores)/len(raw_scores):.3f}")
 
     sorted_results = sorted(response.results, key=lambda c: c.score or 0, reverse=True)
     top1_score = sorted_results[0].score or 0
-    adaptive_threshold = max(top1_score - SCORE_DROP_MARGIN, ABSOLUTE_MIN_SCORE)
+    
+    # Adaptive margin for hybrid/rerank vs dense/cosine
+    if top1_score > 2.0:
+        margin = SCORE_DROP_MARGIN_RERANK
+    else:
+        margin = SCORE_DROP_MARGIN_COSINE
+        
+    adaptive_threshold = max(top1_score - margin, ABSOLUTE_MIN_SCORE)
 
     docs = []
+    kept_ids: set[str] = set()
     for chunk in sorted_results:
         score = chunk.score or 0
         if score >= adaptive_threshold or len(docs) < MIN_KEEP_DOCS:
+            cid = str(chunk.id)
             docs.append({
-                "id": str(chunk.id),
+                "id": cid,
                 "content": chunk.content,
                 "score": chunk.score,
                 "metadata": chunk.metadata or {},
             })
+            kept_ids.add(cid)
 
-    logger.info(f"[retrieve:dense] adaptive (threshold={adaptive_threshold:.3f}): "
-                f"{len(docs)} docs kept")
+    # Article sibling grouping: if D107-K2 is kept, also include D107-K1
+    kept_articles: set[tuple] = set()
+    for doc in docs:
+        meta = doc.get("metadata", {})
+        law_id = meta.get("law_id")
+        article_no = meta.get("article_no")
+        if law_id and article_no is not None:
+            kept_articles.add((law_id, int(article_no)))
+
+    siblings_added = 0
+    if kept_articles:
+        for chunk in sorted_results:
+            cid = str(chunk.id)
+            if cid in kept_ids:
+                continue
+            meta = chunk.metadata or {}
+            law_id = meta.get("law_id")
+            article_no = meta.get("article_no")
+            if law_id and article_no is not None and (law_id, int(article_no)) in kept_articles:
+                docs.append({
+                    "id": cid,
+                    "content": chunk.content,
+                    "score": chunk.score,
+                    "metadata": meta,
+                })
+                kept_ids.add(cid)
+                siblings_added += 1
+
+    # Enrich primary article context: include missing clauses of top-1 article
+    # via exact payload lookup so definitions (often Khoản 1) are not dropped.
+    lookup_added = 0
+    if sorted_results:
+        top_meta = sorted_results[0].metadata or {}
+        top_law_id = top_meta.get("law_id")
+        top_article_no = top_meta.get("article_no")
+        if top_law_id and top_article_no is not None:
+            try:
+                sibling_response = search_service.lookup_by_filter(
+                    filters={"law_id": top_law_id, "article_no": int(top_article_no)},
+                    limit=max(CHAT_TOP_K, 20),
+                )
+                for chunk in sibling_response.results:
+                    cid = str(chunk.id)
+                    if cid in kept_ids:
+                        continue
+                    docs.append({
+                        "id": cid,
+                        "content": chunk.content,
+                        "score": chunk.score,
+                        "metadata": chunk.metadata or {},
+                    })
+                    kept_ids.add(cid)
+                    lookup_added += 1
+            except Exception as exc:
+                logger.warning(f"[retrieve:{search_type}] sibling lookup skipped: {exc}")
+
+    logger.info(f"[retrieve:{search_type}] adaptive (threshold={adaptive_threshold:.3f}): "
+                f"{len(docs)} docs kept (siblings_added={siblings_added}, lookup_added={lookup_added})")
     _log_top(docs)
     return {"retrieved_docs": docs}
 
@@ -397,10 +575,16 @@ def grade_documents(state: CCMGState) -> dict:
         return {"docs_relevant": False}
 
     top1_score = max(scores)
-    is_relevant = top1_score >= GRADE_TOP1_MIN
+    
+    # Stricter threshold for follow-ups that haven't been rewritten yet
+    is_followup_initial = state.get("is_followup") and state.get("retrieval_retry", 0) == 0
+    base_threshold = GRADE_TOP1_MIN_RERANK if top1_score > 2.0 else GRADE_TOP1_MIN_COSINE
+    threshold = base_threshold + (0.5 if is_followup_initial else 0)
+    
+    is_relevant = top1_score >= threshold
 
     logger.info(f"[grade] {len(docs)} docs | top1={top1_score:.3f} | "
-                f"threshold={GRADE_TOP1_MIN} → {'relevant' if is_relevant else 'irrelevant'}")
+                f"threshold={threshold} → {'relevant' if is_relevant else 'irrelevant'}")
     return {"docs_relevant": is_relevant}
 
 
@@ -411,15 +595,17 @@ def _build_rewrite_query(llm: BaseChatModel):
         """LLM rewrites the query for better retrieval."""
         query = state["query"]
 
+        messages = state.get("messages", [])
+        summary, history = _build_history_context(messages, query)
+        history_block = "\n".join([f"{r}: {c[:200]}" for r, c in history])
+        
         prompt = (
-            "Viết lại câu hỏi sau để tối ưu cho việc tìm kiếm trong cơ sở dữ liệu "
-            "pháp luật bất động sản Việt Nam. Tập trung vào từ khóa pháp lý chính. "
-            "LƯU Ý QUAN TRỌNG: Hãy dịch/mở rộng tất cả các từ viết tắt phổ biến trong ngành luật thành từ đầy đủ "
-            "(ví dụ: GCN -> Giấy chứng nhận, SDĐ -> sử dụng đất, BĐS -> bất động sản, NĐ -> Nghị định, "
-            "TT -> Thông tư, UBND -> Ủy ban nhân dân, HĐND -> Hội đồng nhân dân, DN -> doanh nghiệp, v.v.) "
-            "vì cơ sở dữ liệu lưu toàn văn từ đầy đủ.\n"
-            "Chỉ trả về câu hỏi đã viết lại, không giải thích.\n\n"
-            f"Câu hỏi gốc: {query}"
+            "Bạn là chuyên gia tối ưu câu hỏi tìm kiếm pháp luật. "
+            "Nhiệm vụ: Viết lại câu hỏi hiện tại của người dùng để nó bao hàm đầy đủ ngữ cảnh từ các câu hỏi/trả lời trước đó (giải quyết các từ thay thế như 'nó', 'đó', 'họ', 'quy định này', v.v.).\n\n"
+            f"Tóm tắt ngữ cảnh: {summary or 'Không có'}\n"
+            f"Lịch sử gần đây:\n{history_block}\n\n"
+            f"Câu hỏi hiện tại: {query}\n\n"
+            "Chỉ trả về DUY NHẤT một câu hỏi đã được tối ưu hóa bằng tiếng Việt, không giải thích, không thêm tiền tố."
         )
 
         response = llm.invoke([{"role": "user", "content": prompt}])
@@ -524,6 +710,22 @@ def _build_generate(llm: BaseChatModel):
         conversation_summary = (state.get("conversation_summary") or "").strip()
 
         _, recent_history = _build_history_context(messages, query)
+
+        def _doc_sort_key(doc: dict) -> tuple:
+            meta = doc.get("metadata", {})
+            law_id = meta.get("law_id", "")
+            article = meta.get("article_no")
+            clause = meta.get("clause_no")
+            point = meta.get("point_letter", "")
+            return (
+                law_id,
+                int(article) if article is not None else 9999,
+                int(clause) if clause is not None else 9999,
+                point or "",
+            )
+
+        docs = sorted(docs, key=_doc_sort_key)
+
         logger.info(
             f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
             f"| history_recent={len(recent_history)} | has_history_summary={bool(conversation_summary)}"
@@ -578,7 +780,7 @@ def _build_generate(llm: BaseChatModel):
     return generate
 
 
-# ─── Node 7: generate_greeting (LLM — lightweight) ───────────────────────────
+# ─── Node 7b: generate_greeting (LLM — lightweight) ──────────────────────────
 
 def _build_generate_greeting(llm: BaseChatModel):
     def generate_greeting(state: CCMGState) -> dict:
@@ -608,6 +810,26 @@ def _build_generate_greeting(llm: BaseChatModel):
     return generate_greeting
 
 
+# ─── Node 7c: generate_general_chat (no retrieval, polite refusal) ────────────
+
+def generate_general_chat(state: CCMGState) -> dict:
+    """Handle off-topic / vague questions with a polite refusal."""
+    query = state["query"]
+    logger.info(f"[generate_general_chat] off-topic query='{query[:100]}'")
+
+    answer = (
+        "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
+        "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
+        "Tôi có thể giúp bạn:\n"
+        "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
+        "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
+        "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
+        "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
+    )
+
+    return {"generation": answer}
+
+
 # ─── Node 8: finalize (no LLM) ───────────────────────────────────────────────
 
 def finalize(state: CCMGState) -> dict:
@@ -619,19 +841,39 @@ def finalize(state: CCMGState) -> dict:
 
 # ─── Conditional edges ────────────────────────────────────────────────────────
 
-def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_greeting"]:
-    target = "generate_greeting" if state.get("query_type") == "greeting" else "retrieve"
+def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_greeting", "generate_general_chat"]:
+    query_type = state.get("query_type", "")
+    if query_type == "greeting":
+        target = "generate_greeting"
+    elif query_type == "general_chat":
+        target = "generate_general_chat"
+    else:
+        target = "retrieve"
     logger.info(f"[route] classify → {target}")
     return target
 
 
 def route_after_grading(state: CCMGState) -> Literal["summarize_history", "rewrite_query"]:
+    # Force rewrite for follow-ups ONLY if they are semantic/concept queries.
+    # Exact lookups (lookup type) should NOT be rewritten as the LLM might mangle the article number.
+    is_initial_concept_followup = (
+        state.get("is_followup") and 
+        state.get("query_type") == "concept" and 
+        state.get("retrieval_retry", 0) == 0
+    )
+    
+    if is_initial_concept_followup:
+        logger.info("[route] grade → rewrite_query (forced for concept follow-up context)")
+        return "rewrite_query"
+
     if state.get("docs_relevant", False):
         logger.info("[route] grade → summarize_history (docs relevant)")
         return "summarize_history"
+    
     if state.get("retrieval_retry", 0) >= 1:
         logger.info("[route] grade → summarize_history (max retries reached)")
         return "summarize_history"
+    
     logger.info("[route] grade → rewrite_query (docs irrelevant, will retry)")
     return "rewrite_query"
 
@@ -644,13 +886,14 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph = StateGraph(CCMGState)
 
     graph.add_node("extract_query", extract_query)
-    graph.add_node("classify_query", classify_query)
+    graph.add_node("classify_query", _build_classify_query(llm))
     graph.add_node("retrieve", retrieve)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
     graph.add_node("summarize_history", _build_summarize_history(llm))
     graph.add_node("generate", _build_generate(llm))
     graph.add_node("generate_greeting", _build_generate_greeting(llm))
+    graph.add_node("generate_general_chat", generate_general_chat)
     graph.add_node("finalize", finalize)
 
     graph.add_edge(START, "extract_query")
@@ -662,6 +905,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_edge("summarize_history", "generate")
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
+    graph.add_edge("generate_general_chat", "finalize")
     graph.add_edge("finalize", END)
 
     compiled = graph.compile(checkpointer=checkpointer)

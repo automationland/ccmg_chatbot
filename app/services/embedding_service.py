@@ -33,16 +33,46 @@ class EmbeddingService:
             self._model = self._load_model()
         return self._model
 
+    def _resolve_device(self) -> str:
+        """Xác định device thực tế dựa vào cấu hình và khả năng phần cứng."""
+        import torch
+
+        requested = self.settings.embedding_device.lower().strip()
+
+        if requested == "cuda":
+            if torch.cuda.is_available():
+                gpu_name = torch.cuda.get_device_name(0)
+                logger.info(f"CUDA available — using GPU: {gpu_name}")
+                return "cuda"
+            else:
+                logger.warning(
+                    "EMBEDDING_DEVICE=cuda but CUDA is not available "
+                    "(torch.cuda.is_available()=False). Falling back to CPU."
+                )
+                return "cpu"
+
+        if requested == "cpu":
+            logger.info("Using CPU for embeddings (EMBEDDING_DEVICE=cpu)")
+            return "cpu"
+
+        logger.warning(f"Unknown EMBEDDING_DEVICE='{requested}', falling back to CPU.")
+        return "cpu"
+
     def _load_model(self):
         """Load SentenceTransformer model."""
         try:
             from sentence_transformers import SentenceTransformer
-            logger.info(f"Loading embedding model: {self.settings.embedding_model}")
+
+            device = self._resolve_device()
+            logger.info(f"Loading embedding model: {self.settings.embedding_model} on {device}")
             model = SentenceTransformer(
                 self.settings.embedding_model,
-                device=self.settings.embedding_device
+                device=device,
             )
-            logger.info(f"Model loaded. Dimension: {model.get_sentence_embedding_dimension()}")
+            logger.info(
+                f"Model loaded on {device}. "
+                f"Dimension: {model.get_sentence_embedding_dimension()}"
+            )
             return model
         except Exception as e:
             logger.error(f"Failed to load embedding model: {e}")
