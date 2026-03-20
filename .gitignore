@@ -58,7 +58,9 @@ htmlcov/
 
 # data/
 
-/tests
+# /tests
 
 # examples/
 /examples/
+
+data/eval_results/

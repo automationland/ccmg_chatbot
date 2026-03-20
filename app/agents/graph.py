@@ -300,27 +300,25 @@ def _normalize_message(msg: Any) -> tuple[Optional[str], str]:
 
 def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
     """
-    Build compact conversation memory from persisted thread messages.
+    Build conversation memory from persisted thread messages.
 
     Returns:
       - summary text for old messages (may be empty)
       - recent messages list[(role, content)] capped by HISTORY_MAX_MESSAGES
+
+    HISTORY DISABLED — see docs/HISTORY_IMPLEMENTATION.md
+    ───────────────────────────────────────────────────────
+    To re-enable conversation history:
+      1. Change return below to:
+           recent = normalized[-HISTORY_MAX_MESSAGES:]
+           return "", recent
+      2. In _build_generate(): uncomment history_section in user_content
+      3. Uncomment the two lines in build_ccmg_graph() that add summarize_history
+      4. Restore route_after_grading to return "summarize_history" instead of "generate"
     """
-    normalized: list[tuple[str, str]] = []
-    for msg in messages:
-        role, content = _normalize_message(msg)
-        if role and content:
-            normalized.append((role, content))
-
-    # Exclude current user query if it is the last message in state
-    if normalized and normalized[-1][0] == "user" and normalized[-1][1] == (current_query or "").strip():
-        normalized = normalized[:-1]
-
-    if not normalized:
-        return "", []
-
-    recent = normalized[-HISTORY_MAX_MESSAGES:]
-    return "", recent
+    # Always return empty — history intentionally disabled to save tokens.
+    # Long exam conversations (50-100 questions) cause token explosion.
+    return "", []
 
 
 # ─── Node 1: extract_query (no LLM) ──────────────────────────────────────────
@@ -769,10 +767,8 @@ def _build_generate(llm: BaseChatModel):
         """LLM generates the answer using retrieved context + CCMG prompt."""
         query = state["query"]
         docs = state.get("retrieved_docs", [])
-        messages = state.get("messages", [])
-        conversation_summary = (state.get("conversation_summary") or "").strip()
-
-        _, recent_history = _build_history_context(messages, query)
+        # NOTE: conversation history intentionally NOT passed to LLM.
+        # See docs/HISTORY_IMPLEMENTATION.md to re-enable.
 
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
@@ -791,7 +787,7 @@ def _build_generate(llm: BaseChatModel):
 
         logger.info(
             f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
-            f"| history_recent={len(recent_history)} | has_history_summary={bool(conversation_summary)}"
+            f"| history=DISABLED (token-saving mode)"
         )
 
         context_parts = []
@@ -804,19 +800,36 @@ def _build_generate(llm: BaseChatModel):
 
         context = "\n\n".join(context_parts) if context_parts else "(Không tìm thấy tài liệu liên quan)"
 
-        history_lines = []
-        for role, content in recent_history:
-            prefix = "User" if role == "user" else "Assistant"
-            history_lines.append(f"{prefix}: {content}")
-        history_text = "\n".join(history_lines) if history_lines else "(Không có ngữ cảnh trước đó)"
+        # ── History: DISABLED ────────────────────────────────────────────────────
+        # To re-enable: set _build_history_context to return actual history above,
+        # then uncomment the history_section block below.
+        history_section = ""   # ← was: ngữ cảnh hội thoại gần đây + conversation_summary
+        # conversation_summary = (state.get("conversation_summary") or "").strip()
+        # _, recent_history = _build_history_context(messages, query)
+        #
+        # history_lines = []
+        # for role, content in recent_history:
+        #     prefix = "User" if role == "user" else "Assistant"
+        #     history_lines.append(f"{prefix}: {content}")
+        # history_text = "\n".join(history_lines) if history_lines else "(Không có ngữ cảnh trước đó)"
+        #
+        # if conversation_summary:
+        #     history_section = (
+        #         f"Tóm tắt ngữ cảnh trước đó:\n{conversation_summary}\n\n"
+        #         f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
+        #     )
+        # else:
+        #     history_section = f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
+        #
+        # user_content = (
+        #     f"{history_section}\n\n"
+        #     f"Tài liệu pháp luật liên quan:\n{context}\n\n"
+        #     f"---\nCâu hỏi của học viên: {query}"
+        # )
 
-        history_section = ""
-        if conversation_summary:
-            history_section += f"Tóm tắt ngữ cảnh trước đó:\n{conversation_summary}\n\n"
-        history_section += f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
-
+        # ── Prompt (no history) ──────────────────────────────────────────────────
+        # HISTORY DISABLED: only docs + query. Each question is answered independently.
         user_content = (
-            f"{history_section}\n\n"
             f"Tài liệu pháp luật liên quan:\n{context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
@@ -916,27 +929,45 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
     return target
 
 
-def route_after_grading(state: CCMGState) -> Literal["summarize_history", "rewrite_query"]:
+def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"]:
+    """
+    Routing sau grade_documents.
+
+    TEMPORARILY DISABLED: summarize_history
+    ─────────────────────────────────────────
+    Node summarize_history (LLM call) đã bị comment tạm thời vì:
+      - Mỗi cuộc hội thoại dài → summarize_history chạy liên tục
+      - LLM gọi tóm tắt nhiều lần → tốn token rất lớn
+      - Cuộc hội thoại CCMG thiên về trả lời độc lập (1 câu hỏi), không cần memory phức tạp
+
+    Khi cần re-enable: đổi "generate" → "summarize_history" và uncomment
+    summarize_history trong build_ccmg_graph().
+
+    Flow hiện tại (summarize bị skip):
+      docs_relevant=True  → generate (trực tiếp, không tóm tắt)
+      docs_relevant=False + retry<1 → rewrite_query → retrieve
+      docs_relevant=False + retry>=1 → generate (force generate dù relevance thấp)
+    """
     # Force rewrite for follow-ups ONLY if they are semantic/concept queries.
-    # Exact lookups (lookup type) should NOT be rewritten as the LLM might mangle the article number.
     is_initial_concept_followup = (
-        state.get("is_followup") and 
-        state.get("query_type") == "concept" and 
+        state.get("is_followup") and
+        state.get("query_type") == "concept" and
         state.get("retrieval_retry", 0) == 0
     )
-    
+
     if is_initial_concept_followup:
         logger.info("[route] grade → rewrite_query (forced for concept follow-up context)")
         return "rewrite_query"
 
     if state.get("docs_relevant", False):
-        logger.info("[route] grade → summarize_history (docs relevant)")
-        return "summarize_history"
-    
+        # SKIPPED: summarize_history (LLM summarization disabled for token savings)
+        logger.info("[route] grade → generate (summarize_history DISABLED)")
+        return "generate"
+
     if state.get("retrieval_retry", 0) >= 1:
-        logger.info("[route] grade → summarize_history (max retries reached)")
-        return "summarize_history"
-    
+        logger.info("[route] grade → generate (max retries reached, force generate)")
+        return "generate"
+
     logger.info("[route] grade → rewrite_query (docs irrelevant, will retry)")
     return "rewrite_query"
 
@@ -953,7 +984,8 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_node("retrieve", retrieve)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
-    graph.add_node("summarize_history", _build_summarize_history(llm))
+    # graph.add_node("summarize_history", _build_summarize_history(llm))
+    # NOTE: summarize_history temporarily disabled — see route_after_grading docstring.
     graph.add_node("generate", _build_generate(llm))
     graph.add_node("generate_greeting", _build_generate_greeting(llm))
     graph.add_node("generate_general_chat", generate_general_chat)
@@ -965,7 +997,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_edge("retrieve", "grade_documents")
     graph.add_conditional_edges("grade_documents", route_after_grading)
     graph.add_edge("rewrite_query", "retrieve")
-    graph.add_edge("summarize_history", "generate")
+    # graph.add_edge("summarize_history", "generate")  # DISABLED: summarize_history temporarily off
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
     graph.add_edge("generate_general_chat", "finalize")

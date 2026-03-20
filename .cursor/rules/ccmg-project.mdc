@@ -128,6 +128,5 @@ pytest tests/test_qdrant_filter.py -v -s  # integration (needs Qdrant)
 - **Point ID Qdrant:** `UUID5(chunk_id)` — idempotent upload.
 - **Embedding model:** `minhquan6203/paraphrase-vietnamese-law` (768-dim). Đổi model = re-embed ALL data.
 - **LLM swap:** Chỉ đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code.
-- **KHÔNG commit `.env`** — chứa secrets.
 - **Singleton:** `@lru_cache()` — không new instance mỗi request.
 - **Ngôn ngữ response:** Chatbot trả lời bằng tiếng Việt.

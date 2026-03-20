@@ -1,0 +1,975 @@
+"""
+CCMG Chatbot Evaluation — Full Evaluation Runner (v2)
+
+Đọc tất cả sheets từ file Excel, gửi từng câu hỏi + đáp án tới chatbot RAG
+(POST /chat/), so sánh:
+  - Đáp án đúng: cột "Đáp án đúng" của Excel
+  - Đáp án chatbot: trích từ câu trả lời của chatbot
+  - Trích dẫn luật Excel: cột "Người giải lần đầu"
+  - Trích dẫn luật chatbot: trích từ answer text + all top_k sources
+  - Top K sources: toàn bộ top_k sources từ API
+
+Output columns:
+  STT | Câu hỏi | Đáp án Excel | Đáp án Chatbot | Trích dẫn Excel | Câu trả lời chi tiết | Trích dẫn Chatbot
+
+Output:
+  - ccmg_eval_results_<ts>.xlsx   Sheet "Tổng quan" + "Chi tiết"
+  - ccmg_eval_results_<ts>.json  Chi tiết đầy đủ từng câu
+
+Chạy:
+    source /D/5.Remote/AI/ccmg/ccmg_chatbot/venv/Scripts/activate
+    python tests/test_ccmg_evaluation.py
+    python tests/test_ccmg_evaluation.py --max 10
+    python tests/test_ccmg_evaluation.py --sheet 0
+    python tests/test_ccmg_evaluation.py --sheets 0 1 2
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+import openpyxl
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from tqdm import tqdm
+
+# ─── Config ────────────────────────────────────────────────────────────────────
+
+EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "Đánh giá và Tổng hợp tất cả câu hỏi bổ sung 15_03_2026.xlsx"
+API_BASE   = "http://localhost:8000"
+OUTPUT_DIR = Path(__file__).parent.parent / "data" / "eval_results"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+BATCH_SIZE          = 10
+REQUEST_TIMEOUT_SEC = 120
+DEFAULT_TOP_K       = 10   # số lượng sources lấy từ API
+
+
+# ─── Normalization & Extraction Helpers ────────────────────────────────────────
+
+def normalize(text: str) -> str:
+    """Strip whitespace + collapse spaces + lowercase."""
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text.strip()).lower()
+
+
+def extract_answer_letter(text: str) -> str:
+    """
+    Extract A/B/C/D/E/ĐÚNG/SAI from a string.
+
+    Handles these formats:
+      - "B"          → B  (plain single letter)
+      - "Đúng"       → ĐÚNG
+      - "Sai"        → SAI
+      - "A. Đúng"    → A
+      - "Đáp án: **B**" → B
+      - "Đáp án đúng: A" → A
+      - "đáp án đúng là c" → C
+      - "→ C"        → C
+    Returns empty string if nothing found.
+    """
+    if not text:
+        return ""
+
+    t = normalize(text)
+
+    # Exact single letter A-E
+    if t in ("a", "b", "c", "d", "e"):
+        return t.upper()
+
+    # Boolean Đúng/Sai
+    if t in ("đúng", "sai", "dung", "sai"):
+        return t.upper()
+    if t in ("đ", "s", "d"):
+        return t.upper()
+
+    # Pattern: "đáp án đúng: **X**"  or  "Đáp án: **B**"
+    m = re.search(r"đáp\s*án\s*(đúng\s*)?[:\s]+[*_]*([a-e])[*_]*", t)
+    if m:
+        return m.group(2).upper()
+
+    # Pattern: "đáp án đúng là X"  or  "đáp án là X"
+    m = re.search(r"đáp\s*án\s*(đúng\s*)?là[:\s]*([a-e])", t)
+    if m:
+        return m.group(2).upper()
+
+    # Pattern: "correct answer is X"
+    m = re.search(r"correct\s*answer\s*(is\s*)?[:\s]*([a-e])", t)
+    if m:
+        return m.group(2).upper()
+
+    # Pattern: standalone letter after arrow or equals
+    m = re.search(r"(?:→|=>|=)\s*([a-e])", t)
+    if m:
+        return m.group(1).upper()
+
+    # Pattern: letter at start after "đúng" or "sai"
+    m = re.search(r"(?:đúng|sai)\s*[:\s]*([a-e])", t)
+    if m:
+        return m.group(1).upper()
+
+    # Pattern: "X." at the beginning (option marker like "A. Đúng")
+    m = re.search(r"^([a-e])\.\s*\w+", t)
+    if m:
+        return m.group(1).upper()
+
+    # Pattern: A/B/C/D/E letter appearing in first 100 chars
+    segment = t[:100]
+    for letter in ("e", "d", "c", "b", "a"):
+        if re.search(rf"(?:^|[^a-z]){letter}(?:[.\):\s,;]|$)", segment):
+            return letter.upper()
+
+    return ""
+
+
+def extract_verdict(text: str) -> str:
+    """Extract ĐÚNG / SAI from a chatbot answer for True/False questions."""
+    if not text:
+        return ""
+    t = normalize(text)
+
+    m = re.search(r"→\s*(đúng|sai)", t)
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"là\s+(đúng|sai)", t)
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"[*_]+(đúng|sai)[*_]+", t)
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"(?:khẳng\s*định|khẳng\s*định\s*[,:]\s*)[^\n]*(đúng|sai)", t)
+    if m:
+        return m.group(1).upper()
+
+    return ""
+
+
+def extract_citations(text: str) -> list[str]:
+    """
+    Extract law article/khoản/điểm citations from text.
+    E.g. "Điều 20 khoản 2 điểm a" → ["Điều 20", "khoản 2", "điểm a"]
+    Returns deduplicated list, up to 20 items.
+    """
+    if not text:
+        return []
+    t = normalize(text)
+
+    # Pattern: Điều <number> [khoản <n>] [điểm <letter>]
+    pattern = re.compile(
+        r"điều\s*(\d+)"
+        r"(?:\s*,?\s*khoản\s*(\d+))?"
+        r"(?:\s*,?\s*điểm\s*([a-z]))?",
+        re.IGNORECASE,
+    )
+
+    results: list[str] = []
+    for m in pattern.finditer(t):
+        art = f"Điều {m.group(1)}"
+        if m.group(2):
+            art += f" khoản {m.group(2)}"
+        if m.group(3):
+            art += f" điểm {m.group(3)}"
+        if art not in results:
+            results.append(art)
+
+    return results[:20]
+
+
+def extract_citations_human(text: str) -> str:
+    """Human-readable string of citations, up to 10 items."""
+    cites = extract_citations(text)
+    return " | ".join(cites[:10])
+
+
+def compare_answers(
+    gt_letter: str,
+    cb_letter: str,
+    cb_answer: str,
+) -> dict[str, Any]:
+    """
+    Compare chatbot answer letter against ground truth.
+    Returns verdict dict with keys: match (bool), verdict (str), details (str)
+    """
+    # True/False question (Đúng/Sai)
+    if gt_letter.upper() in ("ĐÚNG", "SAI"):
+        cb_verdict = extract_verdict(cb_answer)
+
+        if not cb_verdict:
+            if cb_letter == "A":
+                cb_verdict = "ĐÚNG"
+            elif cb_letter == "B":
+                cb_verdict = "SAI"
+
+        if not cb_verdict:
+            return {
+                "match": False,
+                "verdict": "Chatbot không trả lời rõ Đúng/Sai",
+                "details": f"gt={gt_letter}, cb_letter={cb_letter}",
+            }
+
+        match = cb_verdict == gt_letter.upper()
+        return {
+            "match": match,
+            "verdict": "✓ Đúng" if match else f"✗ Sai (Excel={gt_letter}, Chatbot={cb_verdict})",
+            "details": f"gt={gt_letter}, cb={cb_verdict}",
+        }
+
+    # Multiple choice A/B/C/D/E
+    if not gt_letter:
+        return {
+            "match": False,
+            "verdict": "Không xác định được đáp án đúng từ Excel",
+            "details": "gt_letter rỗng",
+        }
+
+    if not cb_letter:
+        return {
+            "match": False,
+            "verdict": "Chatbot không trả lời đáp án rõ ràng",
+            "details": f"gt={gt_letter}, cb_letter rỗng",
+        }
+
+    match = gt_letter.upper() == cb_letter.upper()
+    return {
+        "match": match,
+        "verdict": "✓ Đúng" if match else f"✗ Sai (Excel={gt_letter}, Chatbot={cb_letter})",
+        "details": f"gt={gt_letter}, cb={cb_letter}",
+    }
+
+
+def score_reasoning(
+    chatbot_answer: str,
+    ground_truth_reasoning: str,
+) -> dict[str, Any]:
+    """
+    Score the quality of chatbot's reasoning against ground truth reasoning.
+    Returns dict with keys: score (float|None), verdict (str), details (str)
+    """
+    if not ground_truth_reasoning or normalize(ground_truth_reasoning) in ("", "none"):
+        return {
+            "score": None,
+            "verdict": "Không có ground truth để so sánh",
+            "details": "",
+        }
+
+    if not chatbot_answer:
+        return {
+            "score": 0.0,
+            "verdict": "Không có câu trả lời từ chatbot",
+            "details": "Chatbot trả về trống",
+        }
+
+    gt_norm = normalize(ground_truth_reasoning)
+    cb_norm = normalize(chatbot_answer)
+
+    # ── Exact match ────────────────────────────────────────────────────────────
+    if gt_norm == cb_norm:
+        return {
+            "score": 100.0,
+            "verdict": "Khớp chính xác",
+            "details": "Lý do trùng khớp hoàn toàn",
+        }
+
+    # ── Citation overlap ───────────────────────────────────────────────────────
+    gt_cites = set(extract_citations(gt_norm))
+    cb_cites = set(extract_citations(cb_norm))
+    cite_overlap = len(gt_cites & cb_cites)
+    cite_total   = len(gt_cites | cb_cites) or 1
+    cite_score   = round(cite_overlap / cite_total * 100, 1)
+
+    # ── Key word overlap ───────────────────────────────────────────────────────
+    STOPWORDS = {
+        "và", "của", "theo", "được", "này", "đó", "là", "có", "không",
+        "để", "trong", "cho", "với", "như", "khi", "từ", "ra", "vào",
+        "mà", "đã", "hay", "hoặc", "tại", "nếu", "thì", "cũng", "các",
+        "sẽ", "đang", "về", "đến", "bởi", "vì", "nên", "sau", "trước",
+        "tại", "từ", "cho", "bằng", "năm", "quy", "định",
+    }
+    gt_words = set(gt_norm.split()) - STOPWORDS
+    cb_words = set(cb_norm.split()) - STOPWORDS
+    word_overlap = len(gt_words & cb_words)
+    word_total   = len(gt_words | cb_words) or 1
+    word_score   = round(word_overlap / word_total * 100, 1)
+
+    # ── Weighted composite ────────────────────────────────────────────────────
+    composite = round(cite_score * 0.6 + word_score * 0.4, 1)
+
+    if composite >= 80:
+        verdict = "Tốt"
+        detail  = f"Trùng {cite_overlap}/{len(gt_cites)} trích dẫn, word {word_overlap}/{len(gt_words)}"
+    elif composite >= 50:
+        verdict = "Khớp một phần"
+        detail  = f"Trùng {cite_overlap}/{len(gt_cites)} trích dẫn, word {word_overlap}/{len(gt_words)}"
+    else:
+        verdict = "Không khớp"
+        detail  = f"Trùng {cite_overlap}/{len(gt_cites)} trích dẫn, word {word_overlap}/{len(gt_words)}"
+
+    return {
+        "score": composite,
+        "verdict": verdict,
+        "details": detail,
+    }
+
+
+# ─── Excel Reading ─────────────────────────────────────────────────────────────
+
+def _cell_val(cell) -> str:
+    v = cell.value
+    if v is None:
+        return ""
+    return str(v).strip()
+
+
+def load_excel(filepath: Path, sheet_indices: Optional[list[int]] = None) -> list[dict[str, Any]]:
+    """
+    Read all sheets (or selected sheet_indices) of the Excel file.
+
+    Columns mapped per sheet:
+      col 0: STT
+      col 1: Câu Hỏi
+      col 2: Đáp án  (answer options)
+      col 3: Đáp án đúng
+      col 5: Người giải lần đầu (ground truth reasoning)
+
+    Returns list of record dicts with extra field: sheet_name
+    """
+    wb = openpyxl.load_workbook(filepath, data_only=True)
+    all_records: list[dict[str, Any]] = []
+
+    sheets_to_read: list[tuple[int, str, openpyxl.worksheet.worksheet.Worksheet]]
+    if sheet_indices is not None:
+        sheets_to_read = [
+            (i, wb.worksheets[i].title, wb.worksheets[i])
+            for i in sheet_indices
+            if i < len(wb.worksheets)
+        ]
+    else:
+        sheets_to_read = [
+            (i, ws.title, ws)
+            for i, ws in enumerate(wb.worksheets)
+        ]
+
+    for sheet_idx, sheet_name, ws in sheets_to_read:
+        headers = [_cell_val(c) for c in ws[1]]
+
+        # Map column index by header name
+        col: dict[str, int] = {}
+        for i, h in enumerate(headers):
+            h_lo = h.lower()
+            if "stt" in h_lo and "stt" not in col:
+                col["stt"] = i
+            elif "đáp án đúng" in h_lo and "đáp_án_đúng" not in col:
+                col["đáp_án_đúng"] = i
+            elif "người giải" in h_lo and "lần đầu" in h_lo and "gt_reasoning" not in col:
+                col["gt_reasoning"] = i
+            elif (h_lo.startswith("câu") or h_lo.startswith("cau")) and "hỏi" in h_lo and "question" not in col:
+                col["question"] = i
+            elif h_lo.startswith("đáp") and ("án" in h_lo or "ap" in h_lo) and "đúng" not in h_lo and "answer_options" not in col:
+                col["answer_options"] = i
+
+        # Fallback: use position
+        col.setdefault("stt", 0)
+        col.setdefault("question", 1)
+        col.setdefault("answer_options", 2)
+        col.setdefault("đáp_án_đúng", 3)
+        col.setdefault("gt_reasoning", 5)
+
+        def ri(row_data: tuple, idx: int, default: str = "") -> str:
+            try:
+                v = row_data[idx]
+                return str(v).strip() if v is not None else default
+            except (IndexError, TypeError):
+                return default
+
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            question = ri(row, col["question"])
+            if not question or question == "":
+                continue
+
+            all_records.append({
+                "stt":               ri(row, col["stt"], ""),
+                "sheet_index":       sheet_idx,
+                "sheet_name":        sheet_name,
+                "question":          question,
+                "answer_options":    ri(row, col["answer_options"], ""),
+                "gt_correct_answer": ri(row, col["đáp_án_đúng"], ""),
+                "gt_reasoning":      ri(row, col["gt_reasoning"], ""),
+            })
+
+    return all_records
+
+
+# ─── Chatbot Interaction ────────────────────────────────────────────────────────
+
+async def ask_chatbot(
+    client: httpx.AsyncClient,
+    question: str,
+    answer_options: str,
+    session_id: Optional[str] = None,
+    top_k: int = DEFAULT_TOP_K,
+) -> dict[str, Any]:
+    """
+    POST question + answer options to /chat/ and return result.
+    The query sent = question + newline + answer_options.
+
+    Returns: { answer, sources, session_id, error }
+    """
+    query = question
+    if answer_options and answer_options.strip():
+        query = f"{question.strip()}\n{answer_options.strip()}"
+
+    payload = {
+        "query":     query,
+        "session_id": session_id or str(uuid.uuid4())[:24].rjust(24, "0"),
+        "top_k":     top_k,
+    }
+    try:
+        resp = await client.post(
+            f"{API_BASE}/chat/",
+            json=payload,
+            timeout=REQUEST_TIMEOUT_SEC,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return {
+            "answer":     data.get("answer", ""),
+            "sources":    data.get("sources", []),
+            "session_id": data.get("session_id", ""),
+            "error":      None,
+        }
+    except httpx.TimeoutException:
+        return {"answer": "", "sources": [], "session_id": session_id or "", "error": "Timeout"}
+    except Exception as exc:
+        return {"answer": "", "sources": [], "session_id": session_id or "", "error": str(exc)}
+
+
+async def run_evaluation(
+    max_questions: Optional[int] = None,
+    sheet_indices: Optional[list[int]] = None,
+    top_k: int = DEFAULT_TOP_K,
+) -> list[dict[str, Any]]:
+    """Main evaluation loop."""
+    print(f"Đọc file Excel: {EXCEL_PATH}")
+    records = load_excel(EXCEL_PATH, sheet_indices=sheet_indices)
+    if max_questions:
+        records = records[:max_questions]
+    print(f"Đã đọc {len(records)} câu hỏi (từ {len(set(r['sheet_name'] for r in records))} sheet)\n")
+
+    results:    list[dict[str, Any]] = []
+    session_id: Optional[str]        = None
+
+    async with httpx.AsyncClient() as client:
+        for i, record in enumerate(tqdm(records, desc="Đang chạy chatbot")):
+            result = await ask_chatbot(
+                client,
+                question=record["question"],
+                answer_options=record["answer_options"],
+                session_id=session_id,
+                top_k=top_k,
+            )
+            session_id = result.get("session_id") or session_id
+
+            chatbot_answer = result.get("answer", "")
+            error          = result.get("error")
+            sources        = result.get("sources", [])
+
+            # ── Extract answer letters ─────────────────────────────────────────
+            gt_letter = extract_answer_letter(record["gt_correct_answer"])
+            cb_letter = extract_answer_letter(chatbot_answer)
+
+            # ── Compare answers ────────────────────────────────────────────────
+            verdict_dict = compare_answers(gt_letter, cb_letter, chatbot_answer)
+
+            # ── Score reasoning quality ────────────────────────────────────────
+            reasoning = score_reasoning(chatbot_answer, record["gt_reasoning"])
+
+            # ── Extract citations from answer text ─────────────────────────────
+            cb_cites_from_text = extract_citations(chatbot_answer)
+
+            # ── Extract citations from all top_k sources ───────────────────────
+            cb_cites_from_sources: list[str] = []
+            for src in sources:
+                meta = src.get("metadata", {})
+                # exact_citation field
+                ec = meta.get("exact_citation", "")
+                if ec:
+                    cb_cites_from_sources.extend(extract_citations(ec))
+                # law_title field
+                lt = meta.get("law_title", "")
+                if lt:
+                    cb_cites_from_sources.extend(extract_citations(lt))
+                # content snippet
+                cnt = src.get("content", "")
+                if cnt:
+                    cb_cites_from_sources.extend(extract_citations(cnt))
+
+            # ── Build all top_k sources summary ───────────────────────────────
+            top_sources = [
+                {
+                    "rank":         idx + 1,
+                    "id":           s.get("id", ""),
+                    "score":        round(s.get("score", 0.0), 4),
+                    "law_title":    s.get("metadata", {}).get("law_title", ""),
+                    "exact_citation": s.get("metadata", {}).get("exact_citation", ""),
+                    "content":      s.get("content", ""),
+                }
+                for idx, s in enumerate(sources)
+            ]
+
+            # ── Deduplicated citations from ALL sources ────────────────────────
+            all_cb_cites = list(dict.fromkeys(
+                cb_cites_from_text + cb_cites_from_sources
+            ))[:20]
+
+            # ── Human-readable citation strings ────────────────────────────────
+            gt_cites_human = extract_citations_human(record["gt_reasoning"])
+            cb_cites_text_human = extract_citations_human(chatbot_answer)
+            cb_cites_sources_human = extract_citations_human(" ".join(cb_cites_from_sources))
+            cb_cites_all_human = " | ".join(all_cb_cites[:10])
+
+            # ── Detect question type ─────────────────────────────────────────
+            answer_opts = record.get("answer_options", "")
+            opts_norm   = normalize(answer_opts)
+            is_tf = any(kw in opts_norm for kw in ["đúng", "sai", "đúng\n", "sai\n"])
+            question_type = "Đúng/Sai" if is_tf else "Trắc nghiệm"
+
+            results.append({
+                # ── Input data ─────────────────────────────────────────────────
+                "stt":               record.get("stt", i + 1),
+                "sheet_index":       record.get("sheet_index", 0),
+                "sheet_name":        record.get("sheet_name", ""),
+                "question":          record["question"],
+                "answer_options":    answer_opts,
+                "question_type":     question_type,
+                # ── Ground truth ───────────────────────────────────────────────
+                "gt_correct_answer": record["gt_correct_answer"],
+                "gt_letter":         gt_letter,
+                "gt_reasoning":      record["gt_reasoning"],
+                # ── Chatbot response ───────────────────────────────────────────
+                "chatbot_answer":     chatbot_answer,
+                "cb_letter":         cb_letter,
+                # ── Comparison results ─────────────────────────────────────────
+                "answer_match":       verdict_dict["match"],
+                "answer_verdict":    verdict_dict["verdict"],
+                "answer_details":    verdict_dict["details"],
+                "reasoning_score":   reasoning["score"],
+                "reasoning_verdict": reasoning["verdict"],
+                "reasoning_details": reasoning["details"],
+                # ── Citations ──────────────────────────────────────────────────
+                "gt_citations":       gt_cites_human,
+                "cb_citations_text":  cb_cites_text_human,
+                "cb_citations_sources": cb_cites_sources_human,
+                "cb_citations_all":   cb_cites_all_human,
+                # ── All top_k sources (raw list) ──────────────────────────────
+                "top_sources":        top_sources,
+                # ── Error ───────────────────────────────────────────────────────
+                "error":             error,
+            })
+
+            # Small pause every BATCH_SIZE questions
+            if (i + 1) % BATCH_SIZE == 0:
+                await asyncio.sleep(0.5)
+
+    return results
+
+
+# ─── Summary ───────────────────────────────────────────────────────────────────
+
+def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute aggregate statistics."""
+    total    = len(results)
+    if total == 0:
+        return {}
+
+    errors   = [r for r in results if r.get("error")]
+    answered = [r for r in results if not r.get("error")]
+
+    # Answer accuracy
+    answer_matches = sum(1 for r in answered if r.get("answer_match"))
+    answer_acc     = round(answer_matches / len(answered) * 100, 1) if answered else 0.0
+
+    # Reasoning scores
+    r_scores = [r["reasoning_score"] for r in answered if r.get("reasoning_score") is not None]
+    avg_r    = round(sum(r_scores) / len(r_scores), 1) if r_scores else 0.0
+
+    # Per question type
+    tf_records = [r for r in answered if r.get("question_type") == "Đúng/Sai"]
+    mc_records = [r for r in answered if r.get("question_type") == "Trắc nghiệm"]
+    tf_correct = sum(1 for r in tf_records if r.get("answer_match"))
+    mc_correct = sum(1 for r in mc_records if r.get("answer_match"))
+    tf_acc     = round(tf_correct / len(tf_records) * 100, 1) if tf_records else 0.0
+    mc_acc     = round(mc_correct / len(mc_records) * 100, 1) if mc_records else 0.0
+
+    # Per sheet breakdown
+    sheet_stats: dict[str, dict[str, Any]] = {}
+    for r in answered:
+        sn = r.get("sheet_name", "unknown")
+        if sn not in sheet_stats:
+            sheet_stats[sn] = {"total": 0, "correct": 0, "errors": 0}
+        sheet_stats[sn]["total"] += 1
+        if r.get("answer_match"):
+            sheet_stats[sn]["correct"] += 1
+        if r.get("error"):
+            sheet_stats[sn]["errors"] += 1
+        sheet_stats[sn]["acc"] = round(
+            sheet_stats[sn]["correct"] / sheet_stats[sn]["total"] * 100, 1
+        ) if sheet_stats[sn]["total"] else 0.0
+
+    return {
+        "total_questions":         total,
+        "success_count":          len(answered),
+        "error_count":            len(errors),
+        "answer_match_count":     answer_matches,
+        "answer_accuracy_pct":    answer_acc,
+        "avg_reasoning_score_pct": avg_r,
+        # Per-type breakdown
+        "tf_total":    len(tf_records),
+        "tf_correct":  tf_correct,
+        "tf_accuracy": tf_acc,
+        "mc_total":    len(mc_records),
+        "mc_correct":  mc_correct,
+        "mc_accuracy": mc_acc,
+        # Per-sheet breakdown
+        "per_sheet":   sheet_stats,
+    }
+
+
+# ─── Output: JSON ──────────────────────────────────────────────────────────────
+
+def save_json(results: list[dict[str, Any]], summary: dict[str, Any], path: Path) -> None:
+    output = {
+        "evaluated_at": datetime.now().isoformat(),
+        "summary":      summary,
+        "results":      results,
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(output, f, ensure_ascii=False, indent=2)
+    print(f"Đã lưu JSON: {path}")
+
+
+# ─── Output: Excel ─────────────────────────────────────────────────────────────
+
+def _thin_border() -> Border:
+    s = Side(border_style="thin", color="AAAAAA")
+    return Border(left=s, right=s, top=s, bottom=s)
+
+
+def _hdr(ws, row: int, col: int, value: str, bg: str = "2E5090") -> None:
+    c = ws.cell(row=row, column=col, value=value)
+    c.font      = Font(name="Calibri", bold=True, color="FFFFFF", size=10)
+    c.fill      = PatternFill("solid", fgColor=bg)
+    c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    c.border    = _thin_border()
+
+
+from openpyxl.cell.cell import Cell
+
+
+def _dat(
+    ws, row: int, col: int, value: Any,
+    bold: bool = False, wrap: bool = True, bg: str | None = None,
+    color: str = "000000",
+) -> Cell:
+    s = str(value) if value is not None else ""
+    if len(s) > 32766:
+        s = s[:32765]
+    c = ws.cell(row=row, column=col, value=s)
+    c.font      = Font(name="Calibri", bold=bold, size=10, color=color)
+    c.alignment = Alignment(horizontal="left", vertical="top", wrap_text=wrap)
+    c.border    = _thin_border()
+    if bg:
+        c.fill = PatternFill("solid", fgColor=bg)
+    return c
+
+
+def _truncate_source(src: dict[str, Any], max_chars: int = 300) -> str:
+    """Format a source row as a compact string for Excel cell."""
+    parts = [
+        f"[{src.get('rank','?')}] score={src.get('score','?')}",
+        src.get("law_title", ""),
+        src.get("exact_citation", ""),
+    ]
+    content = src.get("content", "")
+    if content:
+        parts.append(content[:max_chars] + ("..." if len(content) > max_chars else ""))
+    return " | ".join(p for p in parts if p)
+
+
+def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path) -> None:
+    """Write Excel workbook with two sheets."""
+    wb = Workbook()
+    wb.remove(wb.active)
+
+    thin = _thin_border()
+
+    # ════════════════════════════════════════════════════════════════════════════
+    # Sheet 1: Tổng quan
+    # ════════════════════════════════════════════════════════════════════════════
+    ws = wb.create_sheet("Tổng quan")
+    ws.column_dimensions["A"].width = 42
+    ws.column_dimensions["B"].width = 24
+
+    t = ws.cell(row=1, column=1, value="BÁO CÁO ĐÁNH GIÁ CHATBOT CCMG")
+    t.font      = Font(name="Calibri", bold=True, size=14, color="FFFFFF")
+    t.fill      = PatternFill("solid", fgColor="1F3864")
+    t.alignment = Alignment(horizontal="center", vertical="center")
+    t.border    = thin
+    ws.merge_cells("A1:B1")
+    ws.row_dimensions[1].height = 36
+
+    meta = [
+        ("Thời gian đánh giá", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("Nguồn dữ liệu",      EXCEL_PATH.name),
+    ]
+    for i, (k, v) in enumerate(meta):
+        r = i + 2
+        ws.cell(row=r, column=1, value=k).font = Font(italic=True, size=10)
+        ws.cell(row=r, column=2, value=v).font  = Font(italic=True, size=10)
+        ws.cell(row=r, column=1).border = thin
+        ws.cell(row=r, column=2).border = thin
+
+    gray_fill    = PatternFill("solid", fgColor="F2F2F2")
+    green_fill   = PatternFill("solid", fgColor="D6E4BC")
+    orange_fill  = PatternFill("solid", fgColor="FFE699")
+    red_fill     = PatternFill("solid", fgColor="FFCCCC")
+    blue_fill    = PatternFill("solid", fgColor="DAE8FC")
+
+    def _acc_fill(pct: float):
+        if pct >= 80:   return green_fill
+        if pct >= 50:   return orange_fill
+        return red_fill
+
+    # Summary rows
+    rows = [
+        ("─── Tổng quan ───",                                "",                     True,  "D9D9D9"),
+        ("Tổng số câu hỏi",                                  summary.get("total_questions", 0),       False, None),
+        ("Câu hỏi thành công",                               summary.get("success_count", 0),           False, None),
+        ("Lỗi / Timeout",                                     summary.get("error_count", 0),             False, None),
+        ("─── Đáp án (đúng/sai + A/B/C/D/E) ───",            "",                    True,  "D9D9D9"),
+        ("Đáp án đúng",                                      summary.get("answer_match_count", 0),      False, None),
+        ("Tỷ lệ đáp án đúng (%)",                            f"{summary.get('answer_accuracy_pct', 0)}", False, None),
+        ("  Trong đó: Đúng/Sai",                             f"{summary.get('tf_correct', 0)}/{summary.get('tf_total', 0)} ({summary.get('tf_accuracy', 0)}%)", False, None),
+        ("  Trong đó: Trắc nghiệm A/B/C/D/E",               f"{summary.get('mc_correct', 0)}/{summary.get('mc_total', 0)} ({summary.get('mc_accuracy', 0)}%)", False, None),
+        ("─── Lý do giải thích ───",                         "",                    True,  "D9D9D9"),
+        ("Điểm reasoning trung bình (%)",                    f"{summary.get('avg_reasoning_score_pct', 0)}", False, None),
+    ]
+
+    # Per-sheet breakdown
+    per_sheet = summary.get("per_sheet", {})
+    if per_sheet:
+        rows.append(("─── Chi tiết theo Sheet ───", "", True, "D9D9D9"))
+        for sheet_name, stats in per_sheet.items():
+            label = f"  {sheet_name[:40]}"
+            val   = f"{stats['correct']}/{stats['total']} ({stats['acc']}%)"
+            rows.append((label, val, False, None))
+
+    for i, (label, value, bold, bg_hex) in enumerate(rows):
+        r  = i + 4
+        c1 = ws.cell(row=r, column=1, value=label)
+        c2 = ws.cell(row=r, column=2, value=value)
+        c1.font = Font(name="Calibri", bold=bold, size=11)
+        c2.font = Font(name="Calibri", bold=bold, size=11)
+        bg = PatternFill("solid", fgColor=bg_hex) if bg_hex else gray_fill
+        c1.fill = bg
+        c2.fill = bg
+        c1.border = thin
+        c2.border = thin
+
+        if "Tỷ lệ đáp án đúng" in label:
+            try:
+                pct = float(str(value).replace("%", ""))
+                c2.fill = _acc_fill(pct)
+            except ValueError:
+                pass
+
+    # ════════════════════════════════════════════════════════════════════════════
+    # Sheet 2: Chi tiết
+    # ════════════════════════════════════════════════════════════════════════════
+    ws2 = wb.create_sheet("Chi tiết")
+
+    # Column definitions: (header, width)
+    COLS = [
+        ("STT",                        6),
+        ("Sheet",                       20),
+        ("Loại",                       10),
+        ("Câu hỏi",                    50),
+        ("Đáp án Excel",               16),
+        ("Đáp án\nChatbot",           14),
+        ("Kết quả",                    28),
+        ("Điểm Lý do",                 10),
+        ("Đánh giá\nLý do",           18),
+        ("Trích dẫn\nluật Excel",     35),
+        ("Câu trả lời\nchi tiết",      80),
+        ("Trích dẫn\nChatbot (text)",  35),
+        ("Trích dẫn\nChatbot (src)",   35),
+        ("Trích dẫn\nChatbot (all)",   35),
+        ("Top K Sources",               60),
+        ("Lỗi",                       20),
+    ]
+
+    HDR_BG = [
+        "2E5090", "2E5090", "2E5090", "2E5090",
+        "375623", "375623", "7B2C2C", "375623",
+        "375623", "1F3864", "5B2C6F", "1F3864",
+        "1F3864", "1F3864", "4A235A", "C00000",
+    ]
+
+    for i, (_, width) in enumerate(COLS):
+        ws2.column_dimensions[get_column_letter(i + 1)].width = width
+
+    ws2.row_dimensions[1].height = 50
+    for i, ((name, _), bg) in enumerate(zip(COLS, HDR_BG)):
+        _hdr(ws2, 1, i + 1, name, bg)
+
+    for row_i, r in enumerate(results):
+        excel_row = row_i + 2
+        ws2.row_dimensions[excel_row].height = 100
+
+        is_error   = bool(r.get("error"))
+        is_correct = r.get("answer_match", False)
+
+        if is_error:
+            row_bg = "FFCCCC"
+        elif is_correct:
+            row_bg = "D6E4BC"
+        elif r.get("reasoning_score", 0) and r["reasoning_score"] >= 50:
+            row_bg = "FFE699"
+        else:
+            row_bg = "FFFFFF"
+
+        ver_col = "375623" if is_correct else ("C00000" if is_error else "7F6000")
+
+        _dat(ws2, excel_row, 1,  r.get("stt", ""),                    bg=row_bg)
+        _dat(ws2, excel_row, 2,  r.get("sheet_name", ""),             bg=row_bg)
+        _dat(ws2, excel_row, 3,  r.get("question_type", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 4,  r.get("question", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 5,  r.get("gt_correct_answer", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 6,  r.get("cb_letter", ""),              bg=row_bg)
+        c7 = _dat(ws2, excel_row, 7, r.get("answer_verdict", ""),     bg=row_bg, color=ver_col)
+        c7.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
+        _dat(ws2, excel_row, 8,  r.get("reasoning_score", ""),       bg=row_bg)
+        _dat(ws2, excel_row, 9,  r.get("reasoning_verdict", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 10, r.get("gt_citations", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 11, r.get("chatbot_answer", ""),        bg=row_bg)
+        _dat(ws2, excel_row, 12, r.get("cb_citations_text", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 13, r.get("cb_citations_sources", ""),  bg=row_bg)
+        _dat(ws2, excel_row, 14, r.get("cb_citations_all", ""),     bg=row_bg)
+
+        # Format top_k sources as compact string
+        top_src_str = ""
+        for src in r.get("top_sources", []):
+            top_src_str += _truncate_source(src) + "\n\n"
+        _dat(ws2, excel_row, 15, top_src_str.strip(), bg=row_bg)
+
+        _dat(ws2, excel_row, 16, r.get("error", ""), bg="FFCCCC" if is_error else row_bg)
+
+    ws2.freeze_panes = "A2"
+
+    wb.save(path)
+    print(f"Đã lưu XLSX: {path}")
+
+
+# ─── Main ──────────────────────────────────────────────────────────────────────
+
+async def main():
+    parser = argparse.ArgumentParser(description="CCMG Chatbot Evaluation v2")
+    parser.add_argument(
+        "--max", type=int, default=None,
+        help="Số câu hỏi tối đa để chạy thử (mặc định: chạy tất cả)",
+    )
+    parser.add_argument(
+        "--sheet", type=int, action="append", dest="sheets", default=None,
+        help="Chỉ đánh giá sheet có index này (có thể dùng nhiều lần, VD: --sheet 0 --sheet 1)",
+    )
+    parser.add_argument(
+        "--sheets", type=int, nargs="+", dest="sheets_list", default=None,
+        help="Chỉ đánh giá các sheet indices này (VD: --sheets 0 1 2)",
+    )
+    parser.add_argument(
+        "--top-k", type=int, default=DEFAULT_TOP_K,
+        help=f"Số lượng sources tối đa lấy từ API (mặc định: {DEFAULT_TOP_K})",
+    )
+    args = parser.parse_args()
+
+    # Resolve sheet indices
+    if args.sheets is not None:
+        sheet_indices = args.sheets
+    elif args.sheets_list is not None:
+        sheet_indices = args.sheets_list
+    else:
+        sheet_indices = None  # all sheets
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    json_path = OUTPUT_DIR / f"ccmg_eval_results_{timestamp}.json"
+    xlsx_path = OUTPUT_DIR / f"ccmg_eval_results_{timestamp}.xlsx"
+
+    sheet_str = f"sheets={sheet_indices}" if sheet_indices is not None else "all"
+    print("=" * 65)
+    print("  CCMG Chatbot Evaluation Runner v2")
+    print("=" * 65)
+    print(f"  API:       {API_BASE}")
+    print(f"  Excel:     {EXCEL_PATH}")
+    print(f"  Output:    {OUTPUT_DIR}")
+    print(f"  Sheets:    {sheet_str}")
+    print(f"  Top K:     {args.top_k}")
+    print(f"  Max:       {args.max or 'Tất cả'}")
+    print("=" * 65 + "\n")
+
+    # Health check
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(f"{API_BASE}/health", timeout=10)
+            health = resp.json()
+            qdrant = health.get("qdrant_status", "unknown")
+            mongo  = health.get("mongodb_status", "unknown")
+            print(f"Backend: Qdrant={qdrant}, MongoDB={mongo}\n")
+    except Exception as exc:
+        print(f"Không kết nối được backend: {exc}")
+        print("Vui lòng chạy: uvicorn app.main:app --reload\n")
+
+    t0      = time.perf_counter()
+    results = await run_evaluation(
+        max_questions=args.max,
+        sheet_indices=sheet_indices,
+        top_k=args.top_k,
+    )
+    elapsed = round(time.perf_counter() - t0, 1)
+
+    summary = compute_summary(results)
+
+    print(f"\nHoàn thành trong {elapsed}s")
+    print(f"  Tổng:       {summary.get('total_questions', 0)} câu")
+    print(f"  Thành công: {summary.get('success_count', 0)}")
+    print(f"  Đáp án đúng: {summary.get('answer_match_count', 0)} "
+          f"({summary.get('answer_accuracy_pct', 0)}%)")
+    print(f"  Đúng/Sai:    {summary.get('tf_correct', 0)}/{summary.get('tf_total', 0)} "
+          f"({summary.get('tf_accuracy', 0)}%)")
+    print(f"  Trắc nghiệm: {summary.get('mc_correct', 0)}/{summary.get('mc_total', 0)} "
+          f"({summary.get('mc_accuracy', 0)}%)")
+    print(f"  Reasoning TB: {summary.get('avg_reasoning_score_pct', 0)}%")
+    if summary.get("per_sheet"):
+        print("  Chi tiết theo sheet:")
+        for name, s in summary["per_sheet"].items():
+            print(f"    {name[:40]}: {s['correct']}/{s['total']} ({s['acc']}%)")
+
+    save_json(results, summary, json_path)
+    save_xlsx(results, summary, xlsx_path)
+    print("\nHoàn tất!")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
