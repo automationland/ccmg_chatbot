@@ -69,16 +69,34 @@ st.sidebar.title(":material/balance: CCMG Legal Portal")
 st.sidebar.markdown("---")
 page = st.sidebar.radio(
     "Navigation",
-    ["Data Management", "Search Documents", "Chat Assistant"],
+    ["Data Management", "Search Documents", "Search Comparison", "Tool Analyzer", "Chat Assistant"],
     format_func=lambda x: {
-        "Data Management": "📊 Data Management", 
-        "Search Documents": "🔎 Search Documents", 
+        "Data Management": "📊 Data Management",
+        "Search Documents": "🔎 Search Documents",
+        "Search Comparison": "⚖️ Search Comparison",
+        "Tool Analyzer": "🔧 Tool Analyzer",
         "Chat Assistant": "💬 Chat Assistant"
     }[x]
 )
 st.sidebar.markdown("---")
 st.sidebar.caption("System Status: Online 🟢")
 st.sidebar.caption(f"Session ID: `{st.session_state['session_id'][:8]}...`")
+
+SEARCH_LABELS = {
+    "hybrid":     "🔀 Hybrid  (Dense + BM25 → RRF → ColBERT rerank)",
+    "hybrid_rrf": "🟠 Hybrid RRF  (Dense + BM25 → RRF, no rerank)",
+    "dense":      "🔵 Dense Only  (Semantic vector)",
+    "sparse":     "🟡 Sparse Only  (BM25 keyword)",
+    "colbert":    "🟢 ColBERT Only  (Late-interaction vector)",
+}
+
+SEARCH_DESCRIPTIONS = {
+    "hybrid":     "Kết hợp semantic + keyword, hợp nhất RRF, rerank bằng ColBERT. Chính xác nhất.",
+    "hybrid_rrf": "Kết hợp Dense + BM25, hợp nhất bằng RRF. Nhanh hơn hybrid vì bỏ qua bước rerank ColBERT.",
+    "dense":      "Tìm kiếm thuần ngữ nghĩa dựa trên vector cosine similarity.",
+    "sparse":     "Tìm kiếm từ khoá chính xác dựa trên BM25 sparse vector.",
+    "colbert":    "Sử dụng trực tiếp vector ColBERT (late-interaction) để tính điểm MaxSim.",
+}
 
 # ==========================================
 # Page: Data Management
@@ -261,21 +279,6 @@ elif page == "Search Documents":
     st.header(":material/search: Document Vector Search")
     st.markdown("Search for specific legal articles using semantic similarity.")
 
-    SEARCH_LABELS = {
-        "hybrid":     "🔀 Hybrid  (Dense + BM25 → RRF → ColBERT rerank)",
-        "hybrid_rrf": "🟠 Hybrid RRF  (Dense + BM25 → RRF, no rerank)",
-        "dense":      "🔵 Dense Only  (Semantic vector)",
-        "sparse":     "🟡 Sparse Only  (BM25 keyword)",
-        "colbert":    "🟢 ColBERT Only  (Late-interaction vector)",
-    }
-    SEARCH_DESCRIPTIONS = {
-        "hybrid":     "Kết hợp semantic + keyword, hợp nhất RRF, rerank bằng ColBERT. Chính xác nhất.",
-        "hybrid_rrf": "Kết hợp Dense + BM25, hợp nhất bằng RRF. Nhanh hơn hybrid vì bỏ qua bước rerank ColBERT.",
-        "dense":      "Tìm kiếm thuần ngữ nghĩa dựa trên vector cosine similarity.",
-        "sparse":     "Tìm kiếm từ khoá chính xác dựa trên BM25 sparse vector.",
-        "colbert":    "Sử dụng trực tiếp vector ColBERT (late-interaction) để tính điểm MaxSim.",
-    }
-
     # ── Search type selector — OUTSIDE form để reactive ──────────────────────
     search_type = st.selectbox(
         "Search Strategy",
@@ -367,6 +370,517 @@ elif page == "Search Documents":
                 st.error(f"Connection error: {e}")
     elif search_pressed and not query:
         st.warning("Please enter a query before searching.")
+
+# ==========================================
+# Page: Search Comparison
+# ==========================================
+elif page == "Search Comparison":
+    st.header(":material/compare: Compare Search Strategies")
+    st.markdown("Enter a query to run it across multiple search strategies simultaneously and compare the results.")
+
+    st.divider()
+
+    with st.container():
+        query = st.text_area(
+            "Enter your legal query",
+            placeholder="e.g., Điều kiện để được cấp chứng chỉ hành nghề môi giới là gì?",
+            height=120
+        )
+
+        with st.expander("⚙️ Search Configuration", expanded=True):
+            col_k, col_filters = st.columns([1, 2])
+            with col_k:
+                top_k = st.number_input("Top K Results", min_value=1, max_value=20, value=5)
+            
+            with col_filters:
+                enable_filters = st.checkbox("Enable Filters", value=False, key="comp_enable_filters")
+                filters_json = None
+                if enable_filters:
+                    filters_text = st.text_area(
+                        "Filters (JSON format)",
+                        value='{"law_id": "LKDBDS2023"}',
+                        height=80,
+                        key="comp_filters_text"
+                    )
+                    try:
+                        filters_json = json.loads(filters_text) if filters_text.strip() else None
+                    except json.JSONDecodeError:
+                        st.error("❌ Invalid JSON format in filters")
+                        filters_json = None
+            
+            st.markdown("#### Select Strategies")
+            
+            selected_strategies = st.multiselect(
+                "Strategies",
+                options=list(SEARCH_LABELS.keys()),
+                default=list(SEARCH_LABELS.keys()),
+                format_func=lambda x: SEARCH_LABELS[x],
+                label_visibility="collapsed"
+            )
+            
+            # Advanced pipeline config
+            if "hybrid" in selected_strategies or "hybrid_rrf" in selected_strategies:
+                st.markdown("---")
+                st.markdown("##### ⚙️ Advanced Pipeline Config (for Hybrid variants)")
+                adv_col1, adv_col2, adv_col3 = st.columns(3)
+                with adv_col1:
+                    dense_candidates = st.number_input(
+                        "Dense candidates (Stage 1)",
+                        min_value=1, max_value=200, value=20,
+                    )
+                with adv_col2:
+                    sparse_candidates = st.number_input(
+                        "Sparse candidates (Stage 1)",
+                        min_value=1, max_value=200, value=20,
+                    )
+                with adv_col3:
+                    rrf_candidates = st.number_input(
+                        "RRF → ColBERT candidates (Stage 2)",
+                        min_value=1, max_value=200, value=15,
+                    )
+
+        run_compare = st.button("🚀 Run Comparison", type="primary", use_container_width=True)
+
+    if run_compare and query.strip():
+        if not selected_strategies:
+            st.warning("⚠️ Please select at least one search strategy.")
+        else:
+            results_data = {}
+            errors = []
+            
+            with st.spinner("Running searches..."):
+                for strat in selected_strategies:
+                    payload = {
+                        "query": query.strip(),
+                        "top_k": top_k,
+                        "search_type": strat,
+                        "filters": filters_json
+                    }
+                    if strat in ("hybrid", "hybrid_rrf"):
+                        payload["dense_candidates"] = int(dense_candidates)
+                        payload["sparse_candidates"] = int(sparse_candidates)
+                        payload["rrf_candidates"] = int(rrf_candidates)
+                        
+                    try:
+                        started_at = time.perf_counter()
+                        response = requests.post(f"{API_URL}/search/", json=payload, timeout=60)
+                        elapsed = time.perf_counter() - started_at
+                        
+                        if response.status_code == 200:
+                            data = response.json()
+                            results_data[strat] = {
+                                "data": data,
+                                "time": elapsed
+                            }
+                        else:
+                            errors.append(f"**{strat}**: HTTP {response.status_code} - {response.text}")
+                    except Exception as e:
+                        errors.append(f"**{strat}**: Connection failed - {e}")
+            
+            if errors:
+                for err in errors:
+                    st.error(err)
+                    
+            if results_data:
+                st.success("✅ Comparison finished!")
+                
+                # --- Quick Analysis & Export ---
+                st.markdown("### 📊 Analysis & Export")
+                
+                # Generate JSON report
+                export_data = {
+                    "query": query.strip(),
+                    "top_k": top_k,
+                    "filters": filters_json,
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "strategies": {}
+                }
+                
+                # Simple analysis: Document overlap across strategies
+                doc_occurrences = {}
+                for strat, info in results_data.items():
+                    strat_docs = []
+                    for rank, doc in enumerate(info["data"].get("results", [])[:top_k], 1):
+                        meta = doc.get("metadata", {})
+                        citation = meta.get("exact_citation", "Unknown")
+                        law_id = meta.get("law_id", "Unknown")
+                        unique_id = f"{law_id}_{citation}"
+                        
+                        if unique_id not in doc_occurrences:
+                            doc_occurrences[unique_id] = {
+                                "title": meta.get("law_title", "Unknown"),
+                                "citation": citation,
+                                "strategies": []
+                            }
+                        doc_occurrences[unique_id]["strategies"].append(f"{strat} (Rank {rank}, Score {doc.get('score', 0):.3f})")
+                        
+                        strat_docs.append({
+                            "rank": rank,
+                            "score": doc.get('score', 0),
+                            "citation": citation,
+                            "law_title": meta.get("law_title", "Unknown")
+                        })
+                        
+                    export_data["strategies"][strat] = {
+                        "execution_time_sec": info["data"].get("execution_time", info["time"]),
+                        "results_count": len(info["data"].get("results", [])),
+                        "top_results": strat_docs
+                    }
+                
+                # Display analysis
+                with st.expander("🔍 Cross-Strategy Document Overlap Analysis", expanded=False):
+                    st.caption("Shows which specific legal citations were found by multiple strategies:")
+                    for uid, info in sorted(doc_occurrences.items(), key=lambda x: len(x[1]["strategies"]), reverse=True):
+                        if len(info["strategies"]) > 1:
+                            st.markdown(f"**{info['citation']}** - {info['title']}")
+                            for s in info["strategies"]:
+                                st.markdown(f"- {s}")
+                            st.divider()
+
+                col_dl1, col_dl2, _ = st.columns([1, 1, 2])
+                with col_dl1:
+                    json_str = json.dumps(export_data, ensure_ascii=False, indent=2)
+                    st.download_button(
+                        label="📥 Download JSON Report",
+                        data=json_str,
+                        file_name=f"search_comparison_{int(time.time())}.json",
+                        mime="application/json",
+                        use_container_width=True
+                    )
+                with col_dl2:
+                    # Generate simple TXT report
+                    txt_lines = [f"Query: {query.strip()}", f"Top K: {top_k}\n"]
+                    for strat, info in export_data["strategies"].items():
+                        txt_lines.append(f"=== Strategy: {strat} ({info['execution_time_sec']:.3f}s) ===")
+                        for doc in info["top_results"]:
+                            txt_lines.append(f"[Rank {doc['rank']}] Score: {doc['score']:.4f} | {doc['citation']} - {doc['law_title']}")
+                        txt_lines.append("")
+                        
+                    st.download_button(
+                        label="📄 Download TXT Summary",
+                        data="\n".join(txt_lines),
+                        file_name=f"search_comparison_{int(time.time())}.txt",
+                        mime="text/plain",
+                        use_container_width=True
+                    )
+                    
+                st.divider()
+                
+                tabs = st.tabs([SEARCH_LABELS[s] for s in selected_strategies if s in results_data])
+                
+                for idx, strat in enumerate([s for s in selected_strategies if s in results_data]):
+                    with tabs[idx]:
+                        res_info = results_data[strat]
+                        docs = res_info["data"].get("results", [])
+                        backend_time = res_info["data"].get("execution_time", res_info["time"])
+                        
+                        st.markdown(f"**Execution Time:** `{backend_time:.3f}s` | **Found:** `{len(docs)}` results")
+                        st.caption(f"_{SEARCH_DESCRIPTIONS[strat]}_")
+                        
+                        for i, doc in enumerate(docs[:top_k]):
+                            score = doc.get("score", 0)
+                            meta = doc.get("metadata", {})
+                            with st.expander(f"🔹 Result {i+1} - Score: {score:.4f} | {meta.get('exact_citation', 'N/A')}"):
+                                st.markdown(f"**Law:** {meta.get('law_title', 'N/A')} ({meta.get('law_no', 'N/A')})")
+                                hierarchy = " > ".join([p for p in [meta.get('chapter', ''), meta.get('exact_citation', '')] if p])
+                                if hierarchy:
+                                    st.caption(f"Location: {hierarchy}")
+                                
+                                st.text_area(
+                                    "Content",
+                                    value=doc.get('content', ''),
+                                    height=150,
+                                    disabled=True,
+                                    key=f"comp_{strat}_{i}",
+                                    label_visibility="collapsed"
+                                )
+
+# ==========================================
+# Page: Tool Analyzer
+# ==========================================
+elif page == "Tool Analyzer":
+    st.header(":material/science: Rewrite Tool Analyzer")
+    st.markdown(
+        "Test and analyze the **Query Rewrite** function and compare search results. "
+        "This tool uses LLM to rewrite your query by incorporating conversation context."
+    )
+
+    st.divider()
+
+    # Initialize session state
+    if "analyzer_history" not in st.session_state:
+        st.session_state["analyzer_history"] = []
+    if "rewritten_query" not in st.session_state:
+        st.session_state["rewritten_query"] = ""
+
+    # ============ Step 1: Rewrite Query ============
+    st.subheader("🔄 Step 1: Query Rewrite")
+
+    col_input, col_output = st.columns([1, 1], gap="large")
+
+    with col_input:
+        st.markdown("**📝 Original Query**")
+        original_query = st.text_area(
+            "Enter your query",
+            placeholder="e.g., Điều kiện để được cấp chứng chỉ hành nghề môi giới là gì?",
+            height=120,
+            label_visibility="collapsed",
+            key="analyzer_original_query"
+        )
+
+        # Conversation History (optional)
+        with st.expander("💬 Add Conversation History (Optional)", expanded=False):
+            st.caption("Add previous exchanges to provide context for the rewrite")
+
+            col_role, col_content, col_action = st.columns([1, 3, 1])
+            with col_role:
+                history_role = st.selectbox("Role", ["user", "assistant"], key="history_role")
+            with col_content:
+                history_content = st.text_input("Message", key="history_content")
+            with col_action:
+                st.write("")  # Spacing
+                if st.button("➕ Add", use_container_width=True):
+                    if history_content.strip():
+                        st.session_state["analyzer_history"].append({
+                            "role": history_role,
+                            "content": history_content
+                        })
+                        st.rerun()
+
+            # Display current history
+            if st.session_state["analyzer_history"]:
+                st.markdown("**Current History:**")
+                for idx, msg in enumerate(st.session_state["analyzer_history"]):
+                    role_icon = "👤" if msg["role"] == "user" else "🤖"
+                    st.caption(f"{role_icon} **{msg['role'].capitalize()}**: {msg['content'][:80]}...")
+
+                if st.button("🗑️ Clear History", use_container_width=True):
+                    st.session_state["analyzer_history"] = []
+                    st.rerun()
+
+        # Trigger Rewrite Button
+        trigger_rewrite = st.button(
+            "🔄 Trigger Rewrite",
+            type="primary",
+            use_container_width=True,
+            disabled=not original_query.strip()
+        )
+
+    with col_output:
+        st.markdown("**✨ Rewritten Query**")
+
+        if trigger_rewrite and original_query.strip():
+            with st.spinner("🔄 Rewriting query with LLM..."):
+                try:
+                    payload = {
+                        "query": original_query,
+                        "history": st.session_state["analyzer_history"]
+                    }
+
+                    response = requests.post(
+                        f"{API_URL}/analyzer/rewrite",
+                        json=payload,
+                        timeout=30
+                    )
+
+                    if response.status_code == 200:
+                        data = response.json()
+                        st.session_state["rewritten_query"] = data.get("rewritten_query", "")
+                        st.success("✅ Rewrite completed!")
+                    else:
+                        st.error(f"❌ API Error [{response.status_code}]: {response.text}")
+                        st.session_state["rewritten_query"] = ""
+
+                except requests.exceptions.RequestException as e:
+                    st.error(f"❌ Connection failed: {e}")
+                    st.session_state["rewritten_query"] = ""
+
+        # Display rewritten query
+        if st.session_state["rewritten_query"]:
+            st.text_area(
+                "Rewritten result",
+                value=st.session_state["rewritten_query"],
+                height=120,
+                disabled=True,
+                label_visibility="collapsed"
+            )
+        else:
+            st.info("👈 Enter a query and click **Trigger Rewrite** to see the result.")
+
+    # ============ Step 2: Search Configuration & Comparison ============
+    st.divider()
+    st.subheader("🔍 Step 2: Search Comparison")
+
+    if not original_query.strip():
+        st.warning("⚠️ Please enter an original query first.")
+    elif not st.session_state["rewritten_query"]:
+        st.info("💡 Rewrite your query first to enable search comparison.")
+    else:
+        # Search Configuration
+        with st.expander("⚙️ Search Configuration", expanded=True):
+            config_col1, config_col2, config_col3 = st.columns([2, 1, 1])
+
+            with config_col1:
+                search_type = st.selectbox(
+                    "Search Type",
+                    options=list(SEARCH_LABELS.keys()),
+                    format_func=lambda x: SEARCH_LABELS[x],
+                    index=0,
+                    help="Choose the search strategy"
+                )
+
+            with config_col2:
+                top_k = st.number_input(
+                    "Top K Results",
+                    min_value=1,
+                    max_value=20,
+                    value=5,
+                    help="Number of results to retrieve"
+                )
+
+            with config_col3:
+                enable_filters = st.checkbox("Enable Filters", value=False)
+
+            # Optional filters
+            filters_json = None
+            if enable_filters:
+                filters_text = st.text_area(
+                    "Filters (JSON format)",
+                    value='{"law_id": "LKDBDS2023"}',
+                    height=80,
+                    help="Metadata filters in JSON format, e.g., {\"law_id\": \"LKDBDS2023\"}"
+                )
+                try:
+                    filters_json = json.loads(filters_text) if filters_text.strip() else None
+                except json.JSONDecodeError:
+                    st.error("❌ Invalid JSON format in filters")
+                    filters_json = None
+
+            dense_candidates = sparse_candidates = rrf_candidates = None
+            if search_type in ("hybrid", "hybrid_rrf"):
+                st.markdown("---")
+                st.markdown("##### ⚙️ Advanced Pipeline Config")
+                adv_col1, adv_col2, adv_col3 = st.columns(3)
+                with adv_col1:
+                    dense_candidates = st.number_input(
+                        "Dense candidates (Stage 1)",
+                        min_value=1, max_value=200, value=20,
+                        help="Số candidates lấy từ dense semantic search",
+                    )
+                with adv_col2:
+                    sparse_candidates = st.number_input(
+                        "Sparse candidates (Stage 1)",
+                        min_value=1, max_value=200, value=20,
+                        help="Số candidates lấy từ BM25 sparse search",
+                    )
+                with adv_col3:
+                    rrf_candidates = st.number_input(
+                        "RRF → ColBERT candidates (Stage 2)",
+                        min_value=1, max_value=200, value=15,
+                        help="Số candidates sau RRF đưa vào ColBERT reranker",
+                    )
+
+        # Run Search Comparison
+        run_search = st.button(
+            "🚀 Run Search Comparison",
+            type="primary",
+            use_container_width=True
+        )
+
+        if run_search:
+            with st.spinner("🔍 Running search on both queries..."):
+                try:
+                    # Call search for original query
+                    original_payload = {
+                        "query": original_query,
+                        "top_k": top_k,
+                        "search_type": search_type,
+                        "filters": filters_json
+                    }
+                    if search_type in ("hybrid", "hybrid_rrf"):
+                        original_payload["dense_candidates"] = int(dense_candidates)
+                        original_payload["sparse_candidates"] = int(sparse_candidates)
+                        original_payload["rrf_candidates"] = int(rrf_candidates)
+
+                    response_original = requests.post(
+                        f"{API_URL}/search/",
+                        json=original_payload,
+                        timeout=30
+                    )
+
+                    # Call search for rewritten query
+                    rewritten_payload = {
+                        "query": st.session_state["rewritten_query"],
+                        "top_k": top_k,
+                        "search_type": search_type,
+                        "filters": filters_json
+                    }
+                    if search_type in ("hybrid", "hybrid_rrf"):
+                        rewritten_payload["dense_candidates"] = int(dense_candidates)
+                        rewritten_payload["sparse_candidates"] = int(sparse_candidates)
+                        rewritten_payload["rrf_candidates"] = int(rrf_candidates)
+
+                    response_rewritten = requests.post(
+                        f"{API_URL}/search/",
+                        json=rewritten_payload,
+                        timeout=30
+                    )
+
+                    if response_original.status_code == 200 and response_rewritten.status_code == 200:
+                        data_original = response_original.json()
+                        data_rewritten = response_rewritten.json()
+
+                        st.success("✅ Search completed!")
+                        st.divider()
+
+                        # Display comparison side by side
+                        st.markdown("### 📊 Search Results Comparison")
+
+                        comp_col1, comp_col2 = st.columns(2, gap="large")
+
+                        with comp_col1:
+                            st.markdown(f"#### 📄 Original Query Results")
+                            st.caption(f"Query: _{original_query}_")
+                            st.caption(f"Found {len(data_original.get('results', []))} results")
+
+                            for idx, doc in enumerate(data_original.get("results", [])[:top_k]):
+                                with st.expander(f"🔹 Result {idx+1} - Score: {doc.get('score', 0):.3f}"):
+                                    meta = doc.get("metadata", {})
+                                    st.markdown(f"**Citation:** {meta.get('exact_citation', 'N/A')}")
+                                    st.markdown(f"**Law:** {meta.get('law_title', 'N/A')}")
+                                    st.text_area(
+                                        "Content",
+                                        value=doc.get('content', ''),
+                                        height=150,
+                                        disabled=True,
+                                        key=f"orig_{idx}",
+                                        label_visibility="collapsed"
+                                    )
+
+                        with comp_col2:
+                            st.markdown(f"#### ✨ Rewritten Query Results")
+                            st.caption(f"Query: _{st.session_state['rewritten_query']}_")
+                            st.caption(f"Found {len(data_rewritten.get('results', []))} results")
+
+                            for idx, doc in enumerate(data_rewritten.get("results", [])[:top_k]):
+                                with st.expander(f"🔹 Result {idx+1} - Score: {doc.get('score', 0):.3f}"):
+                                    meta = doc.get("metadata", {})
+                                    st.markdown(f"**Citation:** {meta.get('exact_citation', 'N/A')}")
+                                    st.markdown(f"**Law:** {meta.get('law_title', 'N/A')}")
+                                    st.text_area(
+                                        "Content",
+                                        value=doc.get('content', ''),
+                                        height=150,
+                                        disabled=True,
+                                        key=f"rewr_{idx}",
+                                        label_visibility="collapsed"
+                                    )
+
+                    else:
+                        st.error(f"❌ Search failed - Original: {response_original.status_code}, Rewritten: {response_rewritten.status_code}")
+
+                except requests.exceptions.RequestException as e:
+                    st.error(f"❌ Connection failed: {e}")
 
 # ==========================================
 # Page: Chat Assistant
