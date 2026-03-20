@@ -960,5 +960,3 @@ docker run -d --name ccmg-backend -p 8000:8000 --env-file .env ccmg-backend:late
 | **Embedding model** | `minhquan6203/paraphrase-vietnamese-law` (768-dim) — **không** đổi model mà không re-embed toàn bộ data. |
 | **LLM swap** | Chỉ cần đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code. |
 | **Singleton services** | Dùng `@lru_cache()` — **không** tạo instance mới trong mỗi request (trừ stateless pipeline). |
-| **Không commit `.env`** | File `.env` chứa secrets — nằm trong `.gitignore`. |
-| **Log file** | `logs/app.log` — auto-created lúc startup. Nằm trong `.gitignore`. |
