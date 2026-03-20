@@ -840,68 +840,174 @@ elif page == "Tool Analyzer":
                     st.error(f"❌ Connection failed: {e}")
 
 # ==========================================
-# Page: Chat Assistant
+# Page: Data Management
 # ==========================================
-elif page == "Chat Assistant":
-    st.header(":material/chat: Legal RAG Assistant")
-    st.markdown("Discuss legal issues, ask questions, and get precise citations from the verified vector database.")
+elif page == "Data Management":
+    st.header(":material/database: Data Management Repository")
+    st.markdown("Upload new laws into the system and monitor the vector database.")
     
-    # Render chat history
-    for msg in st.session_state["chat_history"]:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            if "citations" in msg and msg["citations"]:
-                with st.expander("📚 Citations & Sources"):
-                    for idx, cit in enumerate(msg["citations"], start=1):
-                        st.markdown(f"**[{idx}] {cit.get('metadata', {}).get('law_title', 'Source')}**")
-                        st.caption(cit.get("content", "")[:300] + "...")
-
-    # Chat input
-    if prompt := st.chat_input("Ask a legal question..."):
-        # Append user message
-        st.session_state["chat_history"].append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
+    tab1, tab2 = st.tabs(["📤 Upload New Law Document", "📚 View Uploaded Laws"])
+    
+    # ---------------- Upload Law ----------------
+    with tab1:
+        st.subheader("Ingest `.docx` Document")
+        
+        # State management for two-step process
+        if "preview_data" not in st.session_state:
+            st.session_state["preview_data"] = None
             
-        # Call Assistant
-        with st.chat_message("assistant"):
-            message_placeholder = st.empty()
-            message_placeholder.markdown("*(Thinking...)*")
-            
-            try:
-                payload = {
-                    "query": prompt,
-                    "session_id": st.session_state["session_id"]
-                }
-                response = requests.post(f"{API_URL}/chat/", json=payload)
+        layout_col1, layout_col2 = st.columns([1, 1], gap="large")
+        
+        with layout_col1:
+            st.markdown("### Step 1: Document Details")
+            with st.form("upload_form"):
+                law_id = st.text_input("Law ID (e.g., luat-dat-dai-2024)")
+                law_no = st.text_input("Law Number (e.g., 31/2024/QH15)")
+                law_title = st.text_input("Law Title")
+                signer = st.text_input("Signer (e.g., Vuong Dinh Hue)")
                 
+                col1, col2 = st.columns(2)
+                with col1:
+                    issued_date = st.date_input("Issued Date").isoformat()
+                    effective_date = st.date_input("Effective Date").isoformat()
+                with col2:
+                    expiry_date = st.text_input("Expiry Date (Optional or 'None')", value="None")
+                    target_collection = st.text_input("Target Collection", value="")
+                    
+                uploaded_file = st.file_uploader("Upload Law File (.docx, .doc)", type=['docx', 'doc'])
+                preview_submitted = st.form_submit_button("Preview Chunks 🔍", type="primary")
+
+                if preview_submitted:
+                    if not law_id or not law_no or not law_title or not uploaded_file:
+                        st.error("Please fill in Law ID, Law Number, Law Title, and select a file to upload.")
+                    else:
+                        with st.spinner("Analyzing document and generating chunks for preview..."):
+                            try:
+                                data = {
+                                    "law_id": law_id,
+                                    "law_no": law_no,
+                                    "law_title": law_title,
+                                    "issued_date": issued_date,
+                                    "effective_date": effective_date,
+                                    "signer": signer,
+                                }
+                                if expiry_date and expiry_date.lower() != "none":
+                                    data["expiry_date"] = expiry_date
+                                    
+                                files = {"file": (uploaded_file.name, uploaded_file.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+                                
+                                response = requests.post(f"{API_URL}/data/chunk-law", data=data, files=files, timeout=300)
+                                
+                                if response.status_code == 200:
+                                    st.session_state["preview_data"] = {
+                                        "result": response.json(),
+                                        "form_data": data,
+                                        "file_name": uploaded_file.name,
+                                        "file_bytes": uploaded_file.getvalue()
+                                    }
+                                    st.session_state["preview_limit"] = 10
+                                    st.success("Analysis complete! Review the chunks on the right.")
+                                else:
+                                    st.error(f"Preview failed [HTTP {response.status_code}]: {response.text}")
+                            except requests.exceptions.RequestException as e:
+                                st.error(f"Failed to connect to backend: {e}")
+
+        with layout_col2:
+            st.markdown("### Step 2: Data Validation")
+            if st.session_state.get("preview_data"):
+                pd = st.session_state["preview_data"]
+                res = pd["result"]
+                chunks = res.get("chunks", [])
+                stats = res.get("stats", {})
+                
+                st.info(f"📄 **{pd['file_name']}** has been parsed into **{len(chunks)} chunks** with **{stats.get('total_tokens', 0)} tokens**.")
+                
+                tab_preview_docs, tab_preview_json, tab_original = st.tabs(["📑 Rendered Content Preview", "{ } Raw JSON Chunks", "📄 Original Text"])
+                
+                with tab_preview_docs:
+                    st.markdown("*(Previewing the parsed chunks as they will be inserted)*")
+                    limit = st.session_state.get("preview_limit", 10)
+                    
+                    with st.container(height=500, border=True):
+                        for i, chunk in enumerate(chunks[:limit]):
+                            meta = chunk.get("metadata", {})
+                            with st.container(border=True):
+                                st.caption(f"**Chunk ID:** {chunk.get('id')} | **Citation:** {meta.get('exact_citation')}")
+                                st.write(chunk.get("content"))
+                                
+                    if len(chunks) > limit:
+                        if st.button(f"Load more... ({limit}/{len(chunks)})", use_container_width=True):
+                            st.session_state["preview_limit"] = limit + 10
+                            st.rerun()
+                        
+                with tab_preview_json:
+                    st.json(chunks[:5])
+                    if len(chunks) > 5:
+                        st.caption(f"... plus {len(chunks) - 5} more elements.")
+                        
+                with tab_original:
+                    if pd["file_name"].endswith('.docx'):
+                        try:
+                            doc = docx.Document(io.BytesIO(pd["file_bytes"]))
+                            original_text = "\n\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+                            st.text_area("Original Document Content", original_text, height=400, disabled=True)
+                        except Exception as e:
+                            st.error(f"Could not render original document: {e}")
+                    else:
+                        st.info("Original text preview is only available for .docx files.")
+                
+                st.divider()
+                st.markdown("### Confirm and Upload")
+                if st.button("🚀 Confirm & Upload to Qdrant", type="primary", use_container_width=True):
+                    with st.spinner("Uploading chunks to Qdrant and generating embeddings..."):
+                        try:
+                            form_data = pd["form_data"]
+                            if target_collection:
+                                form_data["collection_name"] = target_collection
+                                
+                            upload_files = {"file": (pd["file_name"], pd["file_bytes"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+                            
+                            upload_res = requests.post(f"{API_URL}/data/ingest-law", data=form_data, files=upload_files, timeout=600)
+                            
+                            if upload_res.status_code == 200:
+                                result = upload_res.json()
+                                st.success(f"✅ Document successfully ingested into Qdrant!")
+                                
+                                st.write("### 📈 Final Ingestion Report")
+                                scol1, scol2, scol3 = st.columns(3)
+                                scol1.metric("Indexed Chunks", result.get("chunks_indexed", 0))
+                                scol2.metric("Total Tokens", result.get("chunking_stats", {}).get("total_tokens", 0))
+                                scol3.metric("Collection Total Points", result.get("collection_total_points", 0))
+                                
+                                # Reset preview data after successful upload
+                                st.session_state["preview_data"] = None
+                            else:
+                                st.error(f"Upload failed [HTTP {upload_res.status_code}]: {upload_res.text}")
+                        except requests.exceptions.RequestException as e:
+                                st.error(f"Failed to connect to backend: {e}")
+            else:
+                st.info("👈 Please fill in the details and click 'Preview Chunks' to see the result here.")
+    # ---------------- View Laws ----------------
+    with tab2:
+        st.subheader("Database Statistics")
+        if st.button("Refresh Data 🔄"):
+            try:
+                response = requests.get(f"{API_URL}/data/uploaded-laws")
                 if response.status_code == 200:
                     data = response.json()
-                    answer = data.get("answer", "No answer provided.")
-                    # Sửa lại từ 'citations' thành 'sources' vì schema backend (ChatResponse) trả về key 'sources'
-                    citations = data.get("sources", [])
+                    col1, col2 = st.columns(2)
+                    col1.metric("Total Documents", data.get("total_laws", 0))
+                    col2.metric("Total Embedded Chunks", data.get("total_chunks", 0))
                     
-                    # LƯU Ý QUAN TRỌNG: Cập nhật lại session_id từ backend
-                    if "session_id" in data:
-                        st.session_state["session_id"] = data["session_id"]
-                    
-                    # Display Answer
-                    message_placeholder.markdown(answer)
-                    
-                    # Display Citations if existed
-                    if citations:
-                        with st.expander("📚 Citations & Sources"):
-                            for idx, cit in enumerate(citations, start=1):
-                                st.markdown(f"**[{idx}] {cit.get('metadata', {}).get('law_title', 'Source')}**")
-                                st.caption(cit.get("content", "")[:300] + "...")
-                                
-                    # Save to history
-                    st.session_state["chat_history"].append({
-                        "role": "assistant",
-                        "content": answer,
-                        "citations": citations
-                    })
+                    st.write("### Documents in Qdrant")
+                    if data.get("laws"):
+                        for law in data["laws"]:
+                            with st.expander(f"📄 {law.get('law_title', 'Unknown')} ({law.get('law_id', 'N/A')})"):
+                                st.write(f"- **Law No:** {law.get('law_no', 'N/A')}")
+                                st.write(f"- **Total Chunks Exists:** {law.get('chunk_count', 0)}")
+                    else:
+                        st.info("No documents found in the database. Please upload some.")
                 else:
-                    st.error(f"Lỗi [HTTP {response.status_code}]: {response.text}")
+                    st.error(f"Failed to fetch stats [HTTP {response.status_code}]: {response.text}")
             except requests.exceptions.RequestException as e:
-                st.error(f"Không thể kết nối backend: {e}")
+                 st.error(f"Failed to connect to backend: {e}")

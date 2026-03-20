@@ -600,8 +600,13 @@ def _build_rewrite_query(llm: BaseChatModel):
         history_block = "\n".join([f"{r}: {c[:200]}" for r, c in history])
         
         prompt = (
-            "Bạn là chuyên gia tối ưu câu hỏi tìm kiếm pháp luật. "
-            "Nhiệm vụ: Viết lại câu hỏi hiện tại của người dùng để nó bao hàm đầy đủ ngữ cảnh từ các câu hỏi/trả lời trước đó (giải quyết các từ thay thế như 'nó', 'đó', 'họ', 'quy định này', v.v.).\n\n"
+            "Bạn là chuyên gia tối ưu câu hỏi truy vấn pháp luật cho hệ thống trả lời về Chứng chỉ Hành nghề Môi giới Bất động sản. "
+            "Nhiệm vụ: Viết lại câu hỏi thành 1 câu truy vấn độc lập, rõ nghĩa để tìm kiếm.\n\n"
+            "QUY TẮC:\n"
+            "1. Tự động mở rộng các từ viết tắt pháp luật thông dụng nếu bạn biết.\n"
+            "2. Thay thế đại từ (nó, đó, luật này...) bằng chủ thể cụ thể từ lịch sử.\n"
+            "3. Giữ nguyên thuật ngữ, tên luật, số hiệu (VD: Nghị định 15/2021/NĐ-CP).\n"
+            "4. KHÔNG giải thích, KHÔNG thêm tiền tố."
             f"Tóm tắt ngữ cảnh: {summary or 'Không có'}\n"
             f"Lịch sử gần đây:\n{history_block}\n\n"
             f"Câu hỏi hiện tại: {query}\n\n"
