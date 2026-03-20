@@ -28,6 +28,26 @@ Tài liệu này mô tả chi tiết toàn bộ kiến trúc, luồng xử lý, 
 - [8. Cấu hình (.env) đầy đủ](#8-cấu-hình-env-đầy-đủ)
 - [9. Lưu ý khi cài đặt (GPU/CUDA)](#9-lưu-ý-khi-cài-đặt-gpucuda)
 - [10. Tech Stack](#10-tech-stack)
+- [11. Code Convention & Style Guide](#11-code-convention--style-guide)
+  - [11.1 Naming Convention](#111-naming-convention)
+  - [11.2 Import Ordering](#112-import-ordering)
+  - [11.3 Type Hints](#113-type-hints)
+  - [11.4 Docstring](#114-docstring)
+  - [11.5 Error Handling](#115-error-handling)
+  - [11.6 Logging](#116-logging)
+  - [11.7 Dependency Injection](#117-dependency-injection)
+  - [11.8 Hướng dẫn thêm Feature mới](#118-hướng-dẫn-thêm-feature-mới)
+- [12. Testing](#12-testing)
+  - [12.1 Cấu trúc thư mục test](#121-cấu-trúc-thư-mục-test)
+  - [12.2 Test Convention](#122-test-convention)
+  - [12.3 Mock & Fake Pattern](#123-mock--fake-pattern)
+  - [12.4 Chạy test](#124-chạy-test)
+  - [12.5 Viết test cho feature mới](#125-viết-test-cho-feature-mới)
+- [13. Development Workflow](#13-development-workflow)
+  - [13.1 Setup môi trường](#131-setup-môi-trường)
+  - [13.2 Chạy dev server](#132-chạy-dev-server)
+  - [13.3 Docker](#133-docker)
+  - [13.4 Quy tắc quan trọng](#134-quy-tắc-quan-trọng)
 
 ---
 
@@ -640,3 +660,305 @@ pip install -r requirements-backend.txt
 | **Database**  | MongoDB Atlas                                                   | Chat sessions, LangGraph checkpointer                 |
 | **UI**        | Streamlit                                                       | Giao diện web (Chat, Search, Data Management)         |
 | **Chunking**  | Custom `LawChunker`                                             | Tách văn bản luật theo cấu trúc pháp điển             |
+
+---
+
+## 11. Code Convention & Style Guide
+
+### 11.1 Naming Convention
+
+| Đối tượng | Quy tắc | Ví dụ |
+| --- | --- | --- |
+| **File / module** | `snake_case.py` | `legal_agent.py`, `search_service.py`, `law_chunker.py` |
+| **Class** | `PascalCase` | `LegalAgent`, `SearchService`, `QdrantManager`, `ChatHistoryService` |
+| **Function / method** | `snake_case` | `process_message()`, `ensure_session()`, `get_search_service()` |
+| **Biến** | `snake_case` | `session_id`, `retrieved_docs`, `top_k` |
+| **Hằng số** | `UPPER_SNAKE_CASE` | `CHAT_TOP_K`, `GRADE_TOP1_MIN`, `HISTORY_MAX_MESSAGES` |
+| **Pydantic model** | `PascalCase` | `ChatRequest`, `ChatResponse`, `DocumentChunk` |
+| **Router prefix** | `kebab-case` trong URL | `/chat/`, `/search/`, `/data/chunk-law` |
+| **Test file** | `test_<module>.py` | `test_chat_api.py`, `test_legal_agent.py` |
+| **Test function** | `test_<mô_tả_hành_vi>` | `test_process_message_generates_session_and_returns_sources` |
+| **Private / internal** | Prefix `_` | `_prewarm()`, `_init_checkpointer()`, `_legal_agent_instance` |
+
+### 11.2 Import Ordering
+
+Thứ tự import trong mỗi file Python:
+
+```python
+# 1. Standard library
+import asyncio
+import time
+from typing import Optional, Dict, Any
+
+# 2. Third-party packages
+from fastapi import APIRouter, Depends, HTTPException
+from langchain_core.language_models import BaseChatModel
+from pydantic import BaseModel, Field
+
+# 3. Internal modules (app.*)
+from app.config.settings import get_settings
+from app.core.exceptions import ChatError, ChatProcessingError
+from app.core.logger import logger
+from app.services.search_service import SearchService
+```
+
+### 11.3 Type Hints
+
+- **Bắt buộc** type hints cho function parameters và return types trên tất cả public functions.
+- Dùng `typing.Optional[T]` hoặc `T | None` (Python 3.10+) cho nullable.
+- Pydantic models dùng `Field(...)` với `description` cho API schema.
+
+```python
+def search(self, query: str, top_k: Optional[int] = None) -> SearchResponse:
+    ...
+
+class ChatRequest(BaseModel):
+    query: str = Field(..., description="User's question or query")
+    session_id: Optional[str] = Field(None, description="Existing chat session ID")
+```
+
+### 11.4 Docstring
+
+- Sử dụng **Google-style docstrings** cho functions/classes phức tạp.
+- Module-level docstring (`"""..."""`) ở dòng đầu mỗi file mô tả ngắn gọn chức năng module.
+- Không cần docstring cho functions tự giải thích (getter/setter đơn giản).
+
+```python
+"""Search service — wraps QdrantManager and returns typed schema responses."""
+
+def search(self, query: str, top_k: Optional[int] = None) -> SearchResponse:
+    """
+    Search for relevant documents and return a typed SearchResponse.
+
+    Args:
+        query: User's search query.
+        top_k: Max number of results to return.
+
+    Returns:
+        SearchResponse with typed DocumentChunk list.
+    """
+```
+
+### 11.5 Error Handling
+
+Hệ thống exception phân tầng trong `app/core/exceptions.py`:
+
+```
+Exception
+├── ChatError (base, 500)
+│   ├── ChatValidationError (400) — input không hợp lệ
+│   ├── ChatPersistenceError (503) — MongoDB lỗi
+│   ├── ChatRetrievalError (503) — Qdrant/search lỗi
+│   └── ChatProcessingError (502) — LLM/agent lỗi
+├── EmbeddingError — embedding generation lỗi
+├── LLMGenerationError — LLM sinh text lỗi
+│
+HTTPException (FastAPI built-in)
+├── DocumentNotFoundError (404)
+└── QdrantConnectionError (503)
+```
+
+**Quy tắc:**
+- **Router layer:** Catch `ChatError` → trả `HTTPException` với `status_code` và `user_message` an toàn cho client. Catch `Exception` → trả HTTP 500 generic.
+- **Service/Agent layer:** Raise `ChatError` subclass kèm log. Không raise `HTTPException` trực tiếp.
+- `ChatError` có field `user_message` riêng (không lộ internal error detail cho client).
+
+```python
+# Router pattern
+try:
+    result = await agent.process_message(request)
+    return ChatResponse(**result)
+except ChatError as e:
+    raise HTTPException(status_code=e.status_code, detail=e.user_message)
+except Exception as e:
+    logger.error(f"Error: {e}")
+    raise HTTPException(status_code=500, detail="Service temporarily unavailable.")
+```
+
+### 11.6 Logging
+
+- Import: `from app.core.logger import logger` (global singleton) hoặc `logger = logging.getLogger(__name__)` (module-level).
+- Format: `%(asctime)s - %(name)s - %(levelname)s - %(message)s`
+- Output: console (`stdout`) + file (`logs/app.log`).
+- Dùng `logger.info()` cho flow chính, `logger.warning()` cho fallback, `logger.error(..., exc_info=True)` cho exceptions.
+
+### 11.7 Dependency Injection
+
+- **Singleton services:** `@lru_cache()` decorator trong `app/dependencies.py`.
+- **Stateless services:** Tạo mới mỗi request (VD: `LawIngestionService`).
+- **FastAPI DI:** Router nhận service qua `Depends(get_xxx)`.
+- **Agent DI:** `LegalAgent` nhận `llm: BaseChatModel` từ bên ngoài (constructor injection), không tự tạo LLM.
+
+```python
+# dependencies.py
+@lru_cache()
+def get_search_service_dependency() -> SearchService:
+    return get_search_service()
+
+# router
+@router.post("/")
+async def search(svc: SearchService = Depends(get_search_service_dependency)):
+    ...
+```
+
+### 11.8 Hướng dẫn thêm Feature mới
+
+**Thêm API endpoint mới:**
+
+1. **Schema:** Tạo Request/Response model trong `app/schemas/` (Pydantic `BaseModel` + `Field`).
+2. **Service:** Tạo hoặc mở rộng service trong `app/services/`. Business logic nằm ở đây.
+3. **Router:** Tạo file router trong `app/routers/`, import schema + service, dùng `Depends()`.
+4. **DI:** Đăng ký factory function trong `app/dependencies.py` nếu cần singleton.
+5. **Mount:** Thêm `app.include_router(xxx.router)` trong `app/main.py`.
+6. **Test:** Tạo `tests/test_<feature>.py` với fake/mock (xem Section 12).
+
+**Thêm Agent tool mới:**
+
+1. Tạo function trong `app/agents/tools/`.
+2. Đăng ký tool trong `app/agents/graph.py` (thêm node hoặc gọi trong node hiện có).
+3. Cập nhật `CCMGState` nếu cần thêm state field.
+
+---
+
+## 12. Testing
+
+### 12.1 Cấu trúc thư mục test
+
+```
+tests/
+├── conftest.py                    # sys.path setup
+├── test_api.py                    # Integration: health, root endpoints
+├── test_chat_api.py               # API-level: POST /chat/ với FakeLegalAgent
+├── test_chat_history_service.py   # Unit: ChatHistoryService với FakeRepo
+├── test_legal_agent.py            # Unit: LegalAgent với FakeGraph + FakeRepo
+└── test_qdrant_filter.py          # Integration: Qdrant filter (cần Qdrant live)
+```
+
+### 12.2 Test Convention
+
+| Quy tắc | Chi tiết |
+| --- | --- |
+| File naming | `test_<module_hoặc_feature>.py` |
+| Function naming | `test_<hành_vi_cụ_thể>` — mô tả rõ kỳ vọng |
+| Fixture scope | `module` cho integration (Qdrant client), mặc định `function` cho unit |
+| Mock strategy | **Không dùng `unittest.mock.patch`** — dùng `monkeypatch` (pytest built-in) để inject fake class/function |
+| Fake pattern | Tạo `FakeXxx` class (in-memory) thay thế real dependency |
+| Test client | `fastapi.testclient.TestClient(app)` cho API tests |
+| DI override | `app.dependency_overrides[get_xxx] = lambda: FakeXxx()` → clear sau test |
+
+### 12.3 Mock & Fake Pattern
+
+```python
+# Fake in-memory repo (thay thế MongoDB)
+class FakeRepo:
+    def __init__(self):
+        self._sessions: dict = {}
+
+    def create_session(self, title="New Chat") -> dict: ...
+    def get_session(self, session_id: str): ...
+    def add_message(self, session_id, role, content, *, sources=None, metadata=None): ...
+
+# Inject qua monkeypatch
+def _build_service(monkeypatch) -> ChatHistoryService:
+    fake_repo = FakeRepo()
+    monkeypatch.setattr(chat_history_service_module, "ChatHistoryRepository", lambda: fake_repo)
+    return ChatHistoryService()
+
+# Fake LangGraph (thay thế compiled graph)
+class FakeGraph:
+    def __init__(self, responses):
+        self.responses = list(responses)
+    def invoke(self, payload, config=None):
+        return self.responses.pop(0)
+```
+
+### 12.4 Chạy test
+
+```bash
+# Chạy toàn bộ unit tests
+pytest tests/ -v
+
+# Chạy 1 file cụ thể
+pytest tests/test_legal_agent.py -v
+
+# Chạy 1 test function cụ thể
+pytest tests/test_legal_agent.py::test_process_message_generates_session_and_returns_sources -v
+
+# Integration test (cần Qdrant đang chạy + data đã ingest)
+pytest tests/test_qdrant_filter.py -v -s
+
+# Xem coverage (nếu cài pytest-cov)
+pytest tests/ --cov=app --cov-report=term-missing
+```
+
+**Lưu ý:**
+- Unit tests (`test_chat_api.py`, `test_legal_agent.py`, `test_chat_history_service.py`) **không cần** external service (Qdrant, MongoDB, LLM).
+- Integration tests (`test_qdrant_filter.py`) **cần** Qdrant chạy + data ingest sẵn.
+- Test dependencies: `pytest`, `httpx`, `pytest-asyncio` (đã có trong `requirements.txt`).
+
+### 12.5 Viết test cho feature mới
+
+1. Tạo file `tests/test_<feature>.py`.
+2. Tạo `FakeXxx` class in-memory cho mỗi dependency cần mock.
+3. Dùng `monkeypatch.setattr()` để inject fake vào module target.
+4. Mỗi test function kiểm tra **1 hành vi** cụ thể — tên function mô tả rõ kỳ vọng.
+5. Dùng `assert` trực tiếp (không dùng `self.assertEqual`).
+6. Cleanup `app.dependency_overrides.clear()` sau mỗi API test.
+
+---
+
+## 13. Development Workflow
+
+### 13.1 Setup môi trường
+
+```bash
+# Clone & tạo virtual environment
+git clone <repo_url>
+cd ccmg_chatbot
+python -m venv venv
+
+# Activate (Windows)
+venv\Scripts\activate
+
+# Activate (macOS/Linux)
+source venv/bin/activate
+
+# Cài dependencies
+pip install -r requirements.txt
+
+# Tạo file .env từ template (xem Section 8)
+cp .env.example .env   # hoặc tạo thủ công
+```
+
+### 13.2 Chạy dev server
+
+```bash
+# Backend API (hot reload)
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+# Streamlit UI
+streamlit run ui/streamlit_app.py --server.port 8501
+```
+
+### 13.3 Docker
+
+```bash
+# Build
+docker build -t ccmg-backend:latest .
+
+# Run
+docker run -d --name ccmg-backend -p 8000:8000 --env-file .env ccmg-backend:latest
+```
+
+### 13.4 Quy tắc quan trọng
+
+| Quy tắc | Chi tiết |
+| --- | --- |
+| **Session ID format** | MongoDB ObjectId — chuỗi 24 ký tự hex. UUID format **sẽ bị reject** bởi MongoDB layer. |
+| **Chunk ID format** | `{law_id}-D{article_no}[-K{clause_no}[-{point_letter}]]` — VD: `LDD2024-D2-K1` |
+| **Point ID trên Qdrant** | `UUID5(chunk_id)` — idempotent, không trùng lặp khi re-upload. |
+| **Embedding model** | `minhquan6203/paraphrase-vietnamese-law` (768-dim) — **không** đổi model mà không re-embed toàn bộ data. |
+| **LLM swap** | Chỉ cần đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code. |
+| **Singleton services** | Dùng `@lru_cache()` — **không** tạo instance mới trong mỗi request (trừ stateless pipeline). |
+| **Không commit `.env`** | File `.env` chứa secrets — nằm trong `.gitignore`. |
+| **Log file** | `logs/app.log` — auto-created lúc startup. Nằm trong `.gitignore`. |

@@ -1,0 +1,133 @@
+---
+description: CCMG Chatbot project rules — code convention, architecture patterns, testing guidelines
+globs:
+alwaysApply: true
+---
+
+# CCMG Chatbot — Project Rules for AI Agent
+
+## Project Overview
+
+RAG Chatbot hỗ trợ ôn thi Chứng chỉ Hành nghề Môi giới BĐS. Stack: FastAPI + LangGraph + Qdrant + MongoDB + Gemini/OpenAI. Chi tiết kiến trúc: `docs/ARCHITECTURE.md`.
+
+## Project Structure
+
+```
+app/
+├── agents/          # LangGraph StateGraph agent (graph.py, legal_agent.py, prompts.py, tools/)
+├── config/          # Pydantic Settings (settings.py đọc .env)
+├── core/            # exceptions.py, lifespan.py, logger.py
+├── repositories/    # MongoDB data access layer
+├── routers/         # FastAPI routers (chat.py, search.py, data_management.py, health.py)
+├── schemas/         # Pydantic request/response models (chat.py, data.py)
+├── services/        # Business logic layer
+├── utils/           # Helpers (docx_reader.py, law_chunker.py)
+├── dependencies.py  # DI factories (@lru_cache singletons)
+└── main.py          # FastAPI app entry point
+tests/               # pytest suite (test_*.py)
+ui/                  # Streamlit UI
+data/                # Raw .docx + chunked JSON files
+```
+
+## Naming Convention
+
+- **Files:** `snake_case.py` — `legal_agent.py`, `search_service.py`
+- **Classes:** `PascalCase` — `LegalAgent`, `SearchService`, `ChatRequest`
+- **Functions/vars:** `snake_case` — `process_message()`, `session_id`
+- **Constants:** `UPPER_SNAKE_CASE` — `CHAT_TOP_K`, `GRADE_TOP1_MIN`
+- **Tests:** File `test_<module>.py`, function `test_<hành_vi_cụ_thể>`
+- **Router URL:** kebab-case — `/chat/`, `/data/chunk-law`
+
+## Import Ordering
+
+```python
+# 1. Standard library
+import asyncio
+from typing import Optional, Dict, Any
+
+# 2. Third-party
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+# 3. Internal (app.*)
+from app.config.settings import get_settings
+from app.core.logger import logger
+```
+
+## Type Hints — Required
+
+- All public functions MUST have type hints (params + return).
+- Use `Optional[T]` or `T | None` for nullable params.
+- Pydantic models use `Field(...)` with `description`.
+
+## Docstrings
+
+- Module-level docstring ở dòng đầu mỗi file: `"""Mô tả ngắn."""`
+- Google-style docstrings cho functions phức tạp (Args, Returns).
+- Không cần docstring cho getter/setter đơn giản.
+
+## Error Handling Pattern
+
+```
+ChatError (base, 500)
+├── ChatValidationError (400)
+├── ChatPersistenceError (503)
+├── ChatRetrievalError (503)
+└── ChatProcessingError (502)
+```
+
+- **Router:** Catch `ChatError` → `HTTPException(status_code, user_message)`. Catch `Exception` → 500 generic.
+- **Service/Agent:** Raise `ChatError` subclass. KHÔNG raise `HTTPException` trực tiếp.
+- `ChatError.user_message` — message an toàn cho client (không lộ internal detail).
+
+## Dependency Injection
+
+- Singleton services: `@lru_cache()` trong `app/dependencies.py`.
+- Stateless pipeline: tạo mới mỗi request (`LawIngestionService`).
+- Router nhận service qua `Depends(get_xxx)`.
+- `LegalAgent` nhận `llm` qua constructor injection.
+
+## Logging
+
+```python
+from app.core.logger import logger
+# hoặc
+import logging
+logger = logging.getLogger(__name__)
+```
+
+Output: console + `logs/app.log`. Format: `%(asctime)s - %(name)s - %(levelname)s - %(message)s`.
+
+## Adding a New Feature
+
+1. **Schema:** `app/schemas/` — Pydantic BaseModel + Field
+2. **Service:** `app/services/` — business logic
+3. **Router:** `app/routers/` — endpoint, import schema + Depends(service)
+4. **DI:** `app/dependencies.py` — register factory if singleton
+5. **Mount:** `app/main.py` — `app.include_router()`
+6. **Test:** `tests/test_<feature>.py` — fake dependencies, monkeypatch
+
+## Testing Rules
+
+```bash
+pytest tests/ -v                          # all unit tests
+pytest tests/test_legal_agent.py -v       # specific file
+pytest tests/test_qdrant_filter.py -v -s  # integration (needs Qdrant)
+```
+
+- Mock với `monkeypatch.setattr()` (pytest built-in), KHÔNG dùng `unittest.mock.patch`.
+- Tạo `FakeXxx` class in-memory thay thế real dependency.
+- API test: `TestClient(app)` + `app.dependency_overrides[get_xxx]`.
+- Cleanup: `app.dependency_overrides.clear()` sau mỗi test.
+- Mỗi test function = 1 hành vi cụ thể. Tên mô tả kỳ vọng.
+
+## Critical Rules
+
+- **Session ID:** MongoDB ObjectId (24 hex chars). UUID bị reject.
+- **Chunk ID:** `{law_id}-D{article_no}[-K{clause_no}[-{point_letter}]]`
+- **Point ID Qdrant:** `UUID5(chunk_id)` — idempotent upload.
+- **Embedding model:** `minhquan6203/paraphrase-vietnamese-law` (768-dim). Đổi model = re-embed ALL data.
+- **LLM swap:** Chỉ đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code.
+- **KHÔNG commit `.env`** — chứa secrets.
+- **Singleton:** `@lru_cache()` — không new instance mỗi request.
+- **Ngôn ngữ response:** Chatbot trả lời bằng tiếng Việt.
