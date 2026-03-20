@@ -39,6 +39,8 @@ LLM calls per request:
 
 import logging
 import re
+import unicodedata
+
 from typing import TypedDict, Annotated, Literal, Any, Optional
 
 from langchain_core.language_models import BaseChatModel
@@ -197,6 +199,56 @@ class CCMGState(TypedDict):
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
 
+# Regex patterns for query sanitization
+_EMOJI_PATTERN = re.compile(
+    r'[\U0001F600-\U0001F64F'  # emoticons
+    r'\U0001F300-\U0001F5FF'   # symbols & pictographs
+    r'\U0001F680-\U0001F6FF'   # transport & map symbols
+    r'\U0001F1E0-\U0001F1FF'   # flags
+    r'\U00002702-\U000027B0'   # dingbats
+    r'\U0001F900-\U0001F9FF'   # supplemental symbols
+    r'\U0001FA00-\U0001FA6F'   # chess symbols
+    r'\U0001FA70-\U0001FAFF'   # symbols extended-A
+    r'\U00002600-\U000026FF'   # misc symbols
+    r'\U0001F700-\U0001F77F]', # alchemical symbols
+    re.UNICODE
+)
+_ZERO_WIDTH_PATTERN = re.compile(r'[\u200b\u200c\u200d\u200e\u200f\ufeff\u00ad]')
+_MULTI_WHITESPACE_PATTERN = re.compile(r'\s+')
+_REPEATED_PUNCT_PATTERN = re.compile(r'([.?!,;:])\1+')
+
+
+def _sanitize_query(query: str) -> str:
+    """
+    Làm sạch query đầu vào trước khi xử lý.
+
+    - Chuẩn hóa Unicode (NFC)
+    - Loại bỏ emoji và ký tự đặc biệt
+    - Loại bỏ zero-width characters
+    - Chuẩn hóa whitespace
+    - Loại bỏ dấu câu lặp
+    """
+    if not query:
+        return ""
+
+    # 1. Normalize Unicode (NFC - composed form cho tiếng Việt)
+    text = unicodedata.normalize("NFC", query)
+
+    # 2. Loại bỏ emoji
+    text = _EMOJI_PATTERN.sub('', text)
+
+    # 3. Loại bỏ zero-width characters
+    text = _ZERO_WIDTH_PATTERN.sub('', text)
+
+    # 4. Chuẩn hóa whitespace (multiple spaces/tabs/newlines → single space)
+    text = _MULTI_WHITESPACE_PATTERN.sub(' ', text)
+
+    # 5. Loại bỏ dấu câu lặp (??? → ?, !!! → !, ... → .)
+    text = _REPEATED_PUNCT_PATTERN.sub(r'\1', text)
+
+    return text.strip()
+
+
 def _extract_law_id(text: str) -> Optional[str]:
     for law_id, pattern in _LAW_PATTERNS:
         if pattern.search(text):
@@ -274,16 +326,22 @@ def _build_history_context(messages: list, current_query: str) -> tuple[str, lis
 # ─── Node 1: extract_query (no LLM) ──────────────────────────────────────────
 
 def extract_query(state: CCMGState) -> dict:
-    """Pull the user query from the latest message."""
+    """Pull and sanitize the user query from the latest message."""
     messages = state.get("messages", [])
-    query = ""
+    raw_query = ""
     for msg in reversed(messages):
         if hasattr(msg, "content") and getattr(msg, "type", None) == "human":
-            query = msg.content
+            raw_query = msg.content
             break
         if isinstance(msg, dict) and msg.get("role") == "user":
-            query = msg["content"]
+            raw_query = msg["content"]
             break
+
+    # Sanitize query: normalize Unicode, remove emoji, zero-width chars, etc.
+    query = _sanitize_query(raw_query)
+
+    if query != raw_query:
+        logger.info(f"[extract_query] sanitized: '{raw_query[:50]}' → '{query[:50]}'")
     logger.info(f"[extract_query] query='{query[:100]}'")
     return {"query": query, "retrieval_retry": 0}
 
