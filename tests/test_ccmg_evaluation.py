@@ -161,38 +161,48 @@ def extract_verdict(text: str) -> str:
 def extract_citations(text: str) -> list[str]:
     """
     Extract law article/khoản/điểm citations from text.
-    E.g. "Điều 20 khoản 2 điểm a" → ["Điều 20", "khoản 2", "điểm a"]
+    E.g. "Điều 20 khoản 2 điểm a" or "Điểm a Khoản 2 Điều 20"
     Returns deduplicated list, up to 20 items.
     """
     if not text:
         return []
     t = normalize(text)
 
-    # Pattern: Điều <number> [khoản <n>] [điểm <letter>]
+    # Swapped alternatives to prevent shadowing!
+    # "điều 179 khoản 1" would prematurely match the second half if they were reversed.
     pattern = re.compile(
-        r"điều\s*(\d+)"
-        r"(?:\s*,?\s*khoản\s*(\d+))?"
-        r"(?:\s*,?\s*điểm\s*([a-z]))?",
+        r"điều\s+\d+[a-z]*(?:\s*,?\s*khoản\s+\d+)?(?:\s*,?\s*điểm\s+[a-zđ]+)?|"
+        r"(?:điểm\s+[a-zđ]+\s*,?\s*)?(?:khoản\s+\d+\s*,?\s*)?điều\s+\d+[a-z]*",
         re.IGNORECASE,
     )
 
     results: list[str] = []
     for m in pattern.finditer(t):
-        art = f"Điều {m.group(1)}"
-        if m.group(2):
-            art += f" khoản {m.group(2)}"
-        if m.group(3):
-            art += f" điểm {m.group(3)}"
+        raw_match = m.group(0).strip()
+        
+        dieu_m = re.search(r"điều\s+(\d+[a-z]*)", raw_match, re.IGNORECASE)
+        khoan_m = re.search(r"khoản\s+(\d+)", raw_match, re.IGNORECASE)
+        diem_m = re.search(r"điểm\s+([a-zđ]+)", raw_match, re.IGNORECASE)
+
+        if not dieu_m:
+            continue
+
+        art = f"Điều {dieu_m.group(1)}"
+        if khoan_m:
+            art = f"Khoản {khoan_m.group(1)} {art}"
+        if diem_m:
+            art = f"Điểm {diem_m.group(1)} {art}"
+
         if art not in results:
             results.append(art)
 
-    return results[:20]
+    return results[:30]
 
 
 def extract_citations_human(text: str) -> str:
-    """Human-readable string of citations, up to 10 items."""
+    """Human-readable string of citations, up to 30 items."""
     cites = extract_citations(text)
-    return " | ".join(cites[:10])
+    return " | ".join(cites[:30])
 
 
 def compare_answers(
@@ -533,13 +543,13 @@ async def run_evaluation(
             # ── Deduplicated citations from ALL sources ────────────────────────
             all_cb_cites = list(dict.fromkeys(
                 cb_cites_from_text + cb_cites_from_sources
-            ))[:20]
+            ))[:30]
 
             # ── Human-readable citation strings ────────────────────────────────
             gt_cites_human = extract_citations_human(record["gt_reasoning"])
             cb_cites_text_human = extract_citations_human(chatbot_answer)
             cb_cites_sources_human = extract_citations_human(" ".join(cb_cites_from_sources))
-            cb_cites_all_human = " | ".join(all_cb_cites[:10])
+            cb_cites_all_human = " | ".join(all_cb_cites[:30])
 
             # ── Detect question type ─────────────────────────────────────────
             answer_opts = record.get("answer_options", "")
@@ -812,11 +822,12 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("Kết quả",                    28),
         ("Điểm Lý do",                 10),
         ("Đánh giá\nLý do",           18),
+        ("Lời giải chi tiết\n(Excel)", 80),
+        ("Lời giải\nChatbot",          80),
         ("Trích dẫn\nluật Excel",     35),
-        ("Câu trả lời\nchi tiết",      80),
+        ("Trích dẫn\nChatbot (all)",   35),
         ("Trích dẫn\nChatbot (text)",  35),
         ("Trích dẫn\nChatbot (src)",   35),
-        ("Trích dẫn\nChatbot (all)",   35),
         ("Top K Sources",               60),
         ("Lỗi",                       20),
     ]
@@ -825,7 +836,7 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         "2E5090", "2E5090", "2E5090", "2E5090",
         "375623", "375623", "7B2C2C", "375623",
         "375623", "1F3864", "5B2C6F", "1F3864",
-        "1F3864", "1F3864", "4A235A", "C00000",
+        "1F3864", "1F3864", "1F3864", "4A235A", "C00000",
     ]
 
     for i, (_, width) in enumerate(COLS):
@@ -863,19 +874,20 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         c7.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
         _dat(ws2, excel_row, 8,  r.get("reasoning_score", ""),       bg=row_bg)
         _dat(ws2, excel_row, 9,  r.get("reasoning_verdict", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 10, r.get("gt_citations", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 10, r.get("gt_reasoning", ""),          bg=row_bg)
         _dat(ws2, excel_row, 11, r.get("chatbot_answer", ""),        bg=row_bg)
-        _dat(ws2, excel_row, 12, r.get("cb_citations_text", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 13, r.get("cb_citations_sources", ""),  bg=row_bg)
-        _dat(ws2, excel_row, 14, r.get("cb_citations_all", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 12, r.get("gt_citations", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 13, r.get("cb_citations_all", ""),      bg=row_bg)
+        _dat(ws2, excel_row, 14, r.get("cb_citations_text", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 15, r.get("cb_citations_sources", ""),  bg=row_bg)
 
         # Format top_k sources as compact string
         top_src_str = ""
         for src in r.get("top_sources", []):
             top_src_str += _truncate_source(src) + "\n\n"
-        _dat(ws2, excel_row, 15, top_src_str.strip(), bg=row_bg)
+        _dat(ws2, excel_row, 16, top_src_str.strip(), bg=row_bg)
 
-        _dat(ws2, excel_row, 16, r.get("error", ""), bg="FFCCCC" if is_error else row_bg)
+        _dat(ws2, excel_row, 17, r.get("error", ""), bg="FFCCCC" if is_error else row_bg)
 
     ws2.freeze_panes = "A2"
 
