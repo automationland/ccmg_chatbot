@@ -40,15 +40,15 @@ logger = logging.getLogger(__name__)
 def _init_checkpointer():
     """Trả về MongoDBSaver nếu có cấu hình, fallback MemorySaver."""
     settings = get_settings()
-    if settings.mongodb_url:
-        try:
-            from langgraph.checkpoint.mongodb import MongoDBSaver
-            mongo_client = MongoClient(settings.mongodb_url)
-            checkpointer = MongoDBSaver(mongo_client, db_name=settings.mongodb_database)
-            logger.info("MongoDB Checkpointer initialized.")
-            return checkpointer
-        except Exception as e:
-            logger.warning(f"MongoDB Checkpointer failed, using MemorySaver: {e}")
+    # if settings.mongodb_url:
+    #     try:
+    #         from langgraph.checkpoint.mongodb import MongoDBSaver
+    #         mongo_client = MongoClient(settings.mongodb_url)
+    #         checkpointer = MongoDBSaver(mongo_client, db_name=settings.mongodb_database)
+    #         logger.info("MongoDB Checkpointer initialized.")
+    #         return checkpointer
+    #     except Exception as e:
+    #         logger.warning(f"MongoDB Checkpointer failed, using MemorySaver: {e}")
 
     logger.info("Using MemorySaver for LangGraph conversation memory.")
     return MemorySaver()

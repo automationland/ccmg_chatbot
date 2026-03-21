@@ -64,3 +64,4 @@ htmlcov/
 /examples/
 
 data/eval_results/
+data/data_test
