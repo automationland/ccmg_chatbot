@@ -11,6 +11,8 @@ from typing import Optional, Dict, Any
 
 from app.core.exceptions import ChatRetrievalError
 from app.services.search_service import get_search_service
+from app.utils.query_retrieval_filters import extract_law_no_from_query
+from app.agents.graph import _extract_law_id
 
 CHAT_SEARCH_TYPE = "dense"
 CHAT_TOP_K = 10
@@ -52,7 +54,14 @@ def search_law_documents(
     try:
         search_service = get_search_service()
 
+        # Trích law_id / law_no từ query (regex, không có LLM — tool được gọi bên trong LLM)
         actual_filters: dict[str, Any] = {}
+        lid = _extract_law_id(query)
+        if lid:
+            actual_filters["law_id"] = lid
+        lno = extract_law_no_from_query(query)
+        if lno:
+            actual_filters["law_no"] = lno
         if law_id_filter:
             actual_filters["law_id"] = law_id_filter
 

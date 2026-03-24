@@ -50,6 +50,7 @@ from langgraph.graph.message import add_messages
 
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
 from app.services.search_service import get_search_service
+from app.utils.query_retrieval_filters import extract_law_no_from_query
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,10 @@ HISTORY_SUMMARY_MAX_LINE_CHARS = 200
 # Patterns ordered most-specific first to avoid false matches.
 
 _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("LCC2024", re.compile(
+        r"(?:Luật\s+)?Công\s+chứng(?:\s*2024)?|LCC2024",
+        re.IGNORECASE
+    )),
     ("LKDBDS2023", re.compile(
         r"(?:Luật\s+)?[Kk]inh\s+doanh\s+[Bb]ất\s+động\s+sản(?:\s*2023)?|LKDBDS2023",
         re.IGNORECASE
@@ -80,7 +85,7 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"(?:Luật\s+)?[Nn]hà\s+ở(?:\s*2023)?|LNO2023",
         re.IGNORECASE
     )),
-    # Distinguish Đất đai gốc vs SĐBS (law_id in dataset uses hyphen).
+    # Distinguish Đất đai gốc vs SĐBS (hyphen in chunk metadata).
     ("LDD2024-SDBS", re.compile(
         r"(?:Luật\s+)?[Đđ]ất\s+đai(?:\s*2024)?(?:\s*[,;-]?\s*(?:sửa\s*đổi|bổ\s*sung|sửa\s*đổi,\s*bổ\s*sung))+"
         r"|LDD2024[-_]SDBS",
@@ -94,13 +99,8 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"(?:Bộ\s+luật\s+|[Ll]uật\s+)[Dd]ân\s+sự(?:\s*2015)?|LDS2015",
         re.IGNORECASE
     )),
-    # Dataset contains both LDT2025 and legacy alias LDT.
-    ("LDT2025", re.compile(
-        r"(?:Luật\s+)?[Đđ]ầu\s+tư(?:\s*2025)?|LDT2025",
-        re.IGNORECASE
-    )),
     ("LDT", re.compile(
-        r"\bLDT\b",
+        r"(?:Luật\s+)?[Đđ]ầu\s+tư(?:\s*2025)?|LDT\b|LDT2025",
         re.IGNORECASE
     )),
     ("LXD2014", re.compile(
@@ -125,7 +125,7 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         re.IGNORECASE
     )),
     ("LTHUE-SDBS", re.compile(
-        r"(?:Luật\s+)?[Tt]huế\s+sửa\s*đổi\s*bổ\s*sung(?:\s*2014)?|LTHUE[-_]SDBS",
+        r"(?:Luật\s+)?[Tt]huế\s+sửa\s*đổi\s*bổ\s*sung|LTHUE[-_]SDBS",
         re.IGNORECASE
     )),
     ("LTHUEGTGT2024", re.compile(
@@ -256,6 +256,22 @@ def _extract_law_id(text: str) -> Optional[str]:
     return None
 
 
+def _retrieval_filters_from_query(query: str) -> dict[str, Any]:
+    """
+    Lọc Qdrant từ câu hỏi: law_id (tên luật / mã) + law_no (31/2024/QH15).
+
+    Dùng cho concept/mcq để không lấy nhầm văn bản luật khác trong collection.
+    """
+    out: dict[str, Any] = {}
+    law_id = _extract_law_id(query)
+    if law_id:
+        out["law_id"] = law_id
+    law_no = extract_law_no_from_query(query)
+    if law_no:
+        out["law_no"] = law_no
+    return out
+
+
 def _log_llm_usage(response: Any, node_name: str) -> None:
     """
     Log token usage if provider returns usage metadata.
@@ -344,108 +360,108 @@ def extract_query(state: CCMGState) -> dict:
     return {"query": query, "retrieval_retry": 0}
 
 
-# ─── Node 2: classify_query (cascaded: regex → LLM fallback) ─────────────────
+# ─── Node 2: classify_query (LLM JSON extraction) ──────────────────────────────
 
-_CLASSIFY_PROMPT = (
-    "Bạn là bộ phân loại intent cho chatbot ôn thi Chứng chỉ Hành nghề Môi giới BĐS (CCMG).\n"
-    "Phạm vi chatbot: pháp luật bất động sản, đất đai, nhà ở, xây dựng, thuế BĐS, "
-    "kinh doanh BĐS, môi giới, rửa tiền, dân sự liên quan BĐS, đầu tư, "
-    "và ôn thi/trắc nghiệm sát hạch CCMG.\n\n"
-    "Phân loại câu hỏi sau thành MỘT trong hai loại:\n"
-    "- concept: câu hỏi thuộc phạm vi pháp luật/BĐS/ôn thi dù không chứa từ khóa rõ ràng\n"
-    "- general_chat: câu hỏi ngoài phạm vi (thời tiết, nấu ăn, lập trình, giải trí, ...)\n\n"
-    "Chỉ trả về DUY NHẤT một từ: concept hoặc general_chat\n\n"
+_EXTRACT_PROMPT = (
+    "Bạn là bộ phân loại intent và trích xuất tham số tìm kiếm pháp luật cho chatbot ôn thi "
+    "Chứng chỉ Hành nghề Môi giới Bất động sản (CCMG).\n\n"
+    "Trả về DUY NHẤT một object JSON, không giải thích, không markdown.\n\n"
+    "Phạm vi chatbot: pháp luật BĐS — nhà ở, đất đai, kinh doanh BĐS, xây dựng, thuế BĐS, "
+    "môi giới, rửa tiền, dân sự liên quan BĐS, đầu tư, và ôn thi/trắc nghiệm CCMG.\n\n"
+    "QUAN TRỌNG - Các trường JSON:\n"
+    "- intent: MỘT trong: greeting | mcq | lookup | concept | general_chat\n"
+    "  * greeting: lời chào, cảm ơn, hỏi thăm bot\n"
+    "  * mcq: câu hỏi trắc nghiệm có đáp án A/B/C/D hoặc chứa 'câu hỏi số N'\n"
+    "  * lookup: hỏi điều luật cụ thể (Điều/Khoản/Điểm) dù chỉ bằng từ khóa\n"
+    "  * concept: câu hỏi pháp luật dạng giải thích, quyền, nghĩa vụ, điều kiện\n"
+    "  * general_chat: ngoài phạm vi (thời tiết, nấu ăn, lập trình, giải trí)\n"
+    "- is_followup: true nếu dùng đại từ (nó, đó, này…) hoặc thiếu ngữ cảnh so với lịch sử hội thoại\n"
+    "- law_id: mã văn bản luật trong database — chọn ĐÚNG một trong 17 giá trị sau:\n"
+    "  LCC2024 | LKDBDS2023 | LNO2023 | LDD2024 | LDD2024-SDBS | LDS2015\n"
+    "  LDT | LXD2014 | LCRT2022 | LTHUETNCN2007 | LTHUETNCN-SDBS | LTHUETNDN\n"
+    "  LTHUE-SDBS | LTHUEGTGT2024 | LTHUESDDPHINONGNGHIEP2024 | LTHUESDDNONGNGHIEP1993 | null\n"
+    "  Mapping: 'Luật Công chứng'→LCC2024 | 'Luật Kinh doanh BĐS'→LKDBDS2023\n"
+    "  'Luật Nhà ở'→LNO2023 | 'Luật Đất đai'→LDD2024 | 'Luật Đất đai sửa đổi'→LDD2024-SDBS\n"
+    "  'Bộ luật Dân sự'→LDS2015 | 'Luật Đầu tư'→LDT\n"
+    "  'Luật Xây dựng'→LXD2014 | 'Luật Phòng chống rửa tiền'→LCRT2022\n"
+    "  'Thuế thu nhập cá nhân'→LTHUETNCN2007 | 'Thuế thu nhập cá nhân sửa đổi'→LTHUETNCN-SDBS\n"
+    "  'Thuế thu nhập doanh nghiệp'→LTHUETNDN | 'Thuế sửa đổi bổ sung'→LTHUE-SDBS\n"
+    "  'Thuế giá trị gia tăng'→LTHUEGTGT2024 | 'Thuế sử dụng đất phi nông nghiệp'→LTHUESDDPHINONGNGHIEP2024\n"
+    "  'Thuế sử dụng đất nông nghiệp'→LTHUESDDNONGNGHIEP1993\n"
+    "- law_no: số hiệu luật dạng XX/YYYY/QHZZ (27/2023/QH15, 31/2024/QH15…) — trích từ câu hỏi\n"
+    "- article_no: số Điều nếu có (1-300), null nếu không rõ\n"
+    "- clause_no: số Khoản nếu có (1-20), null nếu không rõ\n"
+    "- point_letter: ký tự Điểm nếu có (a/b/c/đ…), null nếu không rõ\n"
+    "- topic_keywords: 2-4 từ khóa chủ đề rút gọn để tìm kiếm vector khi không có Điều cụ thể\n\n"
     "Câu hỏi: {query}"
 )
 
 
 def _build_classify_query(llm: BaseChatModel):
     def classify_query(state: CCMGState) -> dict:
-        """Cascaded classifier: regex for clear patterns, LLM for ambiguous queries."""
+        """Extract intent + search params via single LLM JSON call."""
+        import json as _json
         query = state["query"]
         query_stripped = query.strip()
+        messages = state.get("messages", [])
+        has_history = len(messages) > 1
 
-        # ── Tầng 1: Regex — greeting ─────────────────────────────────────
-        if len(query_stripped) < 50 and _GREETING_PATTERNS.search(query_stripped):
-            logger.info(f"[classify:regex] type=greeting | query='{query_stripped}'")
-            return {"query_type": "greeting", "search_params": {}}
+        # ── Fast-path: greeting ngắn ──────────────────────────────────────
+        if len(query_stripped) < 40 and _GREETING_PATTERNS.search(query_stripped):
+            logger.info(f"[classify:fast] type=greeting | query='{query_stripped}'")
+            return {"query_type": "greeting", "search_params": {}, "is_followup": False}
 
-        # ── Tầng 1: Regex — mcq ──────────────────────────────────────────
-        if re.search(r'(?:[Cc]âu)\s*\d+', query) or re.search(r'[A-D]\.\s', query):
-            logger.info(f"[classify:regex] type=mcq | query='{query[:80]}'")
-            return {"query_type": "mcq", "search_params": {}}
-
-        # ── Tầng 1: Regex — lookup (Điều/Khoản/Điểm) ────────────────────
-        lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)
-        if lookup_match:
-            article_no = int(lookup_match.group(1))
-            law_id = _extract_law_id(query)
-            params: dict[str, Any] = {"article_no": article_no}
-            if law_id:
-                params["law_id"] = law_id
-            clause_match = re.search(r'[Kk]hoản\s+(\d+)', query)
-            if clause_match:
-                params["clause_no"] = int(clause_match.group(1))
-            point_match = re.search(r'[Đđ]iểm\s+([a-zA-ZđĐ])\b', query)
-            if point_match:
-                params["point_letter"] = point_match.group(1).lower()
-            logger.info(f"[classify:regex] type=lookup | params={params} | query='{query[:80]}'")
-            return {"query_type": "lookup", "search_params": params}
-
-        # ── Tầng 1: Regex — legal keywords → fast concept ────────────────
-        has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))
-        has_history = len(state.get("messages", [])) > 1
-        has_followup_ref = bool(_FOLLOWUP_REF_PATTERNS.search(query_stripped))
-        is_context_dependent_followup = has_history and (has_followup_ref or not has_legal_kw)
-
-        if has_legal_kw:
-            logger.info(
-                f"[classify:regex] type=concept | is_followup={is_context_dependent_followup} "
-                f"| query='{query[:80]}'"
-            )
-            return {
-                "query_type": "concept",
-                "search_params": {},
-                "is_followup": is_context_dependent_followup,
-            }
-
-        # ── Tầng 2: LLM fallback — concept vs general_chat ───────────────
+        # ── LLM extraction ─────────────────────────────────────────────────
         try:
             response = llm.invoke([{
                 "role": "user",
-                "content": _CLASSIFY_PROMPT.format(query=query_stripped[:200]),
+                "content": _EXTRACT_PROMPT.format(query=query_stripped[:400]),
             }])
             _log_llm_usage(response, "classify")
             raw = response.content if isinstance(response.content, str) else str(response.content)
-            raw = raw.strip().lower()
+            raw = raw.strip()
 
-            if "concept" in raw:
-                llm_intent = "concept"
-            elif "general_chat" in raw:
-                llm_intent = "general_chat"
-            else:
-                llm_intent = "general_chat"
+            # Strip markdown code fences if present
+            if raw.startswith("```"):
+                raw = raw.lstrip("```json\n").lstrip("```\n").rstrip("```").strip()
+
+            extracted = _json.loads(raw)
+
+            intent = str(extracted.get("intent", "concept")).lower()
+            valid_intents = {"greeting", "mcq", "lookup", "concept", "general_chat"}
+            if intent not in valid_intents:
+                intent = "concept"
+
+            is_followup = bool(extracted.get("is_followup", False)) or (has_history and intent in {"concept", "lookup"})
+
+            sp: dict[str, Any] = {}
+            if extracted.get("law_id"):
+                sp["law_id"] = extracted["law_id"]
+            if extracted.get("law_no"):
+                sp["law_no"] = extracted["law_no"]
+            if extracted.get("article_no") is not None:
+                sp["article_no"] = int(extracted["article_no"])
+            if extracted.get("clause_no") is not None:
+                sp["clause_no"] = int(extracted["clause_no"])
+            if extracted.get("point_letter"):
+                sp["point_letter"] = str(extracted["point_letter"]).lower()
+            if extracted.get("topic_keywords"):
+                sp["topic_keywords"] = extracted["topic_keywords"]
 
             logger.info(
-                f"[classify:llm] type={llm_intent} | raw='{raw[:60]}' "
-                f"| is_followup={is_context_dependent_followup} | query='{query[:80]}'"
+                f"[classify:llm] intent={intent} | followup={is_followup} "
+                f"| params={sp} | query='{query[:80]}'"
             )
 
-            if llm_intent == "concept":
-                return {
-                    "query_type": "concept",
-                    "search_params": {},
-                    "is_followup": is_context_dependent_followup,
-                }
-            return {"query_type": "general_chat", "search_params": {}}
+            return {
+                "query_type": intent,
+                "search_params": sp,
+                "is_followup": is_followup,
+            }
 
         except Exception as exc:
             logger.warning(f"[classify:llm] failed ({exc}), defaulting to concept")
-            return {
-                "query_type": "concept",
-                "search_params": {},
-                "is_followup": is_context_dependent_followup,
-            }
+            return {"query_type": "concept", "search_params": {}, "is_followup": False}
 
     return classify_query
 
@@ -461,7 +477,8 @@ def retrieve(state: CCMGState) -> dict:
 
     search_service = get_search_service()
 
-    merged_filters = {**request_filters, **search_params}
+    # search_params từ classify (LLM extract) + request_filters từ API
+    merged_filters = {**search_params, **request_filters}
     if not merged_filters:
         merged_filters = None
 
@@ -675,9 +692,11 @@ def _build_rewrite_query(llm: BaseChatModel):
         rewritten = rewritten.strip()
 
         original_params = state.get("search_params", {})
-        preserved_params = {}
-        if original_params.get("law_id"):
-            preserved_params["law_id"] = original_params["law_id"]
+        # Giữ tất cả các trường cấu trúc khi rewrite (law_id, law_no, article_no…)
+        preserved_params = {
+            k: v for k, v in original_params.items()
+            if k in ("law_id", "law_no", "article_no", "clause_no", "point_letter")
+        }
 
         new_retry = state.get("retrieval_retry", 0) + 1
         logger.info(f"[rewrite] '{query[:80]}' → '{rewritten[:80]}' | "
