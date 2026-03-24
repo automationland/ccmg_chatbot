@@ -199,11 +199,16 @@ def chunk_law_document(
     lines = normalize_lines(text)
 
     # ===== REGEX PATTERNS =====
-    ARTICLE_RE = re.compile(r'^Điều\s+(\d+)\s*[\\.:]?\s*(.*)$', re.UNICODE)
+    # ĐIỀU — "Điều <số>."
+    ARTICLE_RE = re.compile(r'^Điều\s+(\d+)\s*[\.:]?\s*(.*)$', re.UNICODE)
+    # CHƯƠNG — "Chương <số La Mã/Ả Rập>: <tiêu đề>"
     CHAPTER_RE = re.compile(r'^Chương\s+([IVXLCDM]+|\d+)\s*:?\s*(.*)$', re.UNICODE | re.IGNORECASE)
+    # MỤC — "Mục <số> <tiêu đề>"
     SECTION_RE = re.compile(r'^Mục\s+(\d+)[\.:\s]+(.*)$', re.UNICODE | re.IGNORECASE)
+    # KHOẢN — "<số>. <nội dung>" (số Ả Rập, bắt đầu dòng)
     CLAUSE_RE = re.compile(r'^\s*(\d+)\.\s*(.*)$', re.UNICODE)
-    POINT_RE = re.compile(r'^\s*([a-zA-ZđĐ])[\)\.]\\s+(.*)$', re.UNICODE)
+    # ĐIỂM — "<chữ cái>) hoặc <chữ cái>. <nội dung>" (a) b) hoặc a. b. ...)
+    POINT_RE = re.compile(r'^\s*([a-zA-ZđĐ])[\)\.] ?(.*)$', re.UNICODE)
 
     # ===== PASS 1: PRE-SCAN =====
     chapters_nums, articles_nums = [], []
@@ -541,6 +546,7 @@ def chunk_law_document(
 
         m_p = POINT_RE.match(line)
         if m_p:
+            # Nếu chưa có khoản, tạo khoản 1 ẩn
             if clause_no is None:
                 clause_no = 1
                 clause_buf = ""
@@ -549,19 +555,20 @@ def chunk_law_document(
             letter = m_p.group(1).lower()
             text_content = (m_p.group(2) or "").strip()
 
-            if not in_points:
-                if letter != 'a':
-                    clause_buf += ("\n" if clause_buf else "") + f"{letter}. {text_content}"
-                    continue
+            if in_points and point_letter:
+                # Flush điểm trước đó
+                flush_point()
+
+            if letter == 'a':
+                # 'a)' là điểm đầu tiên — lưu clause intro rồi bắt đầu gom điểm
                 clause_intro_current = clause_buf.strip() if clause_buf.strip() else None
                 clause_buf = ""
-                in_points = True
-                point_letter = letter
-                point_buf = text_content
+            elif clause_intro_current is None:
+                # Điểm không phải 'a' nhưng chưa có intro — nối vào clause body
+                clause_buf += ("\n" if clause_buf else "") + f"{letter}. {text_content}"
                 continue
 
-            if point_letter:
-                flush_point()
+            # Bắt đầu/thiết lập điểm hiện tại
             in_points = True
             point_letter = letter
             point_buf = text_content
