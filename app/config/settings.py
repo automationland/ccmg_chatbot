@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     # API Keys
     gemini_api_key: str = ""
     openai_api_key: str = ""
-    serpapi_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
 
     llm_model: str = "gemini-2.5-flash"

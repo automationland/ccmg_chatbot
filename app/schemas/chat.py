@@ -30,9 +30,6 @@ class ChatResponse(BaseModel):
     """Response model for chat endpoint."""
     answer: str = Field(..., description="Generated answer")
     sources: List[DocumentChunk] = Field(default_factory=list, description="Source documents used")
-    web_context: List[str] = Field(default_factory=list, description="Web context blocks from SerpAPI")
-    web_context_markdown: str = Field(default="", description="Merged markdown from SerpAPI context")
-    web_references: List[Dict[str, str]] = Field(default_factory=list, description="Compact web references for UI")
     query: str = Field(..., description="Original query")
     session_id: str = Field(..., description="Session ID for tracking history")
     user_id: Optional[str] = Field(None, description="User ID owning this session")
