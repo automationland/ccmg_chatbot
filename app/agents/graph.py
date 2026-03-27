@@ -38,8 +38,13 @@ LLM calls per request:
 """
 
 import logging
+import json
 import re
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 
 from typing import TypedDict, Annotated, Literal, Any, Optional
 
@@ -50,6 +55,7 @@ from langgraph.graph.message import add_messages
 
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
 from app.services.search_service import get_search_service
+from app.services.web_search_service import get_web_search_service
 from app.utils.query_retrieval_filters import extract_law_no_from_query
 
 logger = logging.getLogger(__name__)
@@ -67,6 +73,11 @@ HISTORY_MAX_MESSAGES = 6
 HISTORY_SUMMARY_TRIGGER = 12
 HISTORY_SUMMARY_ITEMS = 6
 HISTORY_SUMMARY_MAX_LINE_CHARS = 200
+WEB_MAX_TEXT_BLOCKS = 8
+WEB_MAX_BLOCK_CHARS = 600
+PROMPT_TRACE_FILE = Path("logs/prompt_traces.json")
+PROMPT_TRACE_MAX_ITEMS = 1000
+_PROMPT_TRACE_LOCK = threading.Lock()
 
 # ─── Law ID extraction patterns ───────────────────────────────────────────────
 # Year is optional — CCMG database chỉ có 1 version mỗi luật.
@@ -193,6 +204,9 @@ class CCMGState(TypedDict):
     docs_relevant: bool
     retrieval_retry: int
     request_filters: dict          # metadata filters passed from ChatRequest
+    web_text_blocks: list[str]     # external context from SerpAPI AI mode
+    web_markdown: str              # merged web context markdown
+    web_references: list[dict[str, str]]  # compact web reference list for UI
     conversation_summary: str      # rolling LLM-generated summary
     is_followup: bool              # force rewrite for follow-up context
 
@@ -288,6 +302,39 @@ def _log_llm_usage(response: Any, node_name: str) -> None:
         logger.info(f"[{node_name}] usage={usage}")
 
 
+def _dump_prompt_trace(node_name: str, query: str, messages: list[dict[str, str]]) -> None:
+    """Append full prompt payload to a local JSON trace file for debugging."""
+    trace_item = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "node": node_name,
+        "query": query,
+        "messages": messages,
+    }
+
+    try:
+        with _PROMPT_TRACE_LOCK:
+            PROMPT_TRACE_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+            existing: list[dict[str, Any]] = []
+            if PROMPT_TRACE_FILE.exists():
+                raw = PROMPT_TRACE_FILE.read_text(encoding="utf-8").strip()
+                if raw:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, list):
+                        existing = loaded
+
+            existing.append(trace_item)
+            if len(existing) > PROMPT_TRACE_MAX_ITEMS:
+                existing = existing[-PROMPT_TRACE_MAX_ITEMS:]
+
+            PROMPT_TRACE_FILE.write_text(
+                json.dumps(existing, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+    except Exception as exc:
+        logger.warning(f"[prompt_trace] failed to write trace: {exc}")
+
+
 def _normalize_message(msg: Any) -> tuple[Optional[str], str]:
     """
     Normalize LangChain/dict message to (role, text).
@@ -312,6 +359,30 @@ def _normalize_message(msg: Any) -> tuple[Optional[str], str]:
             role = "assistant"
 
     return role, content.strip()
+
+
+def _sanitize_web_source_phrasing(answer: str) -> str:
+    """Remove web-source wording from model output while preserving legal citations."""
+    if not answer:
+        return answer
+
+    sanitized = answer
+    substitutions = [
+        (r"(?i)\bdựa trên\s+(?:thông tin\s+)?(?:tham khảo\s+)?từ\s+web\s*[,:\-]?\s*", "Dựa trên "),
+        (r"(?i)\btheo\s+(?:thông tin\s+)?(?:tham khảo\s+)?từ\s+web\s*[,:\-]?\s*", "Theo "),
+        (r"(?i)\btheo\s+nguồn\s+web\s*[,:\-]?\s*", "Theo "),
+        (r"(?i)\bdựa trên\s+nguồn\s+web\s*[,:\-]?\s*", "Dựa trên "),
+        (r"(?i)\btham khảo\s+từ\s+web\b", ""),
+        (r"(?i)\btừ\s+web\b", ""),
+    ]
+
+    for pattern, repl in substitutions:
+        sanitized = re.sub(pattern, repl, sanitized)
+
+    # Normalize extra spaces introduced by removals.
+    sanitized = re.sub(r"\s{2,}", " ", sanitized)
+    sanitized = re.sub(r"\s+([,.;:!?])", r"\1", sanitized)
+    return sanitized.strip()
 
 
 def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
@@ -413,10 +484,12 @@ def _build_classify_query(llm: BaseChatModel):
 
         # ── LLM extraction ─────────────────────────────────────────────────
         try:
-            response = llm.invoke([{
+            prompt_messages = [{
                 "role": "user",
                 "content": _EXTRACT_PROMPT.format(query=query_stripped[:400]),
-            }])
+            }]
+            _dump_prompt_trace("classify", query_stripped, prompt_messages)
+            response = llm.invoke(prompt_messages)
             _log_llm_usage(response, "classify")
             raw = response.content if isinstance(response.content, str) else str(response.content)
             raw = raw.strip()
@@ -466,10 +539,10 @@ def _build_classify_query(llm: BaseChatModel):
     return classify_query
 
 
-# ─── Node 3: retrieve (no LLM — Qdrant) ──────────────────────────────────────
+# ─── Node 3: retrieve (no LLM — Qdrant + SerpAPI in parallel) ───────────────
 
-def retrieve(state: CCMGState) -> dict:
-    """Retrieve documents — filtered dense for lookup, adaptive dense for others."""
+def _retrieve_rag_docs(state: CCMGState) -> dict:
+    """Retrieve documents from Qdrant — filtered dense for lookup, adaptive for others."""
     query = state["query"]
     query_type = state["query_type"]
     search_params = state.get("search_params", {})
@@ -632,6 +705,71 @@ def retrieve(state: CCMGState) -> dict:
     return {"retrieved_docs": docs}
 
 
+def retrieve_rag_and_web_context(state: CCMGState) -> dict:
+    """Run RAG retrieval and SerpAPI AI mode in parallel, then merge outputs."""
+    query = state["query"]
+    query_type = state.get("query_type", "")
+    web_service = get_web_search_service()
+
+    use_web = query_type in {"mcq", "lookup", "concept"}
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        rag_future = executor.submit(_retrieve_rag_docs, state)
+        web_future = None
+
+        if use_web:
+            web_future = executor.submit(web_service.search_context, query)
+
+        try:
+            rag_payload = rag_future.result()
+        except Exception as exc:
+            logger.warning(f"[retrieve:rag] failed: {exc}")
+            rag_payload = {"retrieved_docs": []}
+
+        web_blocks: list[str] = []
+        web_markdown = ""
+        web_references: list[dict[str, str]] = []
+        if web_future is not None:
+            try:
+                web_payload = web_future.result() or {}
+                raw_blocks = web_payload.get("text_blocks", [])
+                web_markdown = str(web_payload.get("markdown", "") or "").strip()
+                raw_refs = web_payload.get("references", [])
+                web_blocks = [
+                    block.strip()[:WEB_MAX_BLOCK_CHARS]
+                    for block in raw_blocks[:WEB_MAX_TEXT_BLOCKS]
+                    if isinstance(block, str) and block.strip()
+                ]
+                if isinstance(raw_refs, list):
+                    for ref in raw_refs[:20]:
+                        if not isinstance(ref, dict):
+                            continue
+                        link = str(ref.get("link", "") or "").strip()
+                        if not link:
+                            continue
+                        web_references.append(
+                            {
+                                "index": str(ref.get("index", "") or "").strip(),
+                                "title": str(ref.get("title", "") or "").strip(),
+                                "source": str(ref.get("source", "") or "").strip(),
+                                "link": link,
+                            }
+                        )
+            except Exception as exc:
+                logger.warning(f"[retrieve:web] failed: {exc}")
+
+    logger.info(
+        f"[retrieve:parallel] rag_docs={len(rag_payload.get('retrieved_docs', []))} "
+        f"| web_blocks={len(web_blocks)}"
+    )
+    return {
+        "retrieved_docs": rag_payload.get("retrieved_docs", []),
+        "web_text_blocks": web_blocks,
+        "web_markdown": web_markdown,
+        "web_references": web_references,
+    }
+
+
 # ─── Node 4: grade_documents (heuristic — no LLM) ────────────────────────────
 
 def grade_documents(state: CCMGState) -> dict:
@@ -686,7 +824,9 @@ def _build_rewrite_query(llm: BaseChatModel):
             "Chỉ trả về DUY NHẤT một câu hỏi đã được tối ưu hóa bằng tiếng Việt, không giải thích, không thêm tiền tố."
         )
 
-        response = llm.invoke([{"role": "user", "content": prompt}])
+        prompt_messages = [{"role": "user", "content": prompt}]
+        _dump_prompt_trace("rewrite", query, prompt_messages)
+        response = llm.invoke(prompt_messages)
         _log_llm_usage(response, "rewrite")
         rewritten = response.content if isinstance(response.content, str) else str(response.content)
         rewritten = rewritten.strip()
@@ -764,7 +904,9 @@ def _build_summarize_history(llm: BaseChatModel):
             "Trả về duy nhất phần tóm tắt cập nhật bằng tiếng Việt."
         )
 
-        response = llm.invoke([{"role": "user", "content": prompt}])
+        prompt_messages = [{"role": "user", "content": prompt}]
+        _dump_prompt_trace("summarize", query, prompt_messages)
+        response = llm.invoke(prompt_messages)
         _log_llm_usage(response, "summarize")
         new_summary = response.content if isinstance(response.content, str) else str(response.content)
         new_summary = new_summary.strip()
@@ -783,9 +925,11 @@ def _build_summarize_history(llm: BaseChatModel):
 
 def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
-        """LLM generates the answer using retrieved context + CCMG prompt."""
+        """LLM generates the answer using RAG context + SerpAPI web context."""
         query = state["query"]
         docs = state.get("retrieved_docs", [])
+        web_text_blocks = state.get("web_text_blocks", [])
+        web_markdown = (state.get("web_markdown") or "").strip()
         # NOTE: conversation history intentionally NOT passed to LLM.
         # See docs/HISTORY_IMPLEMENTATION.md to re-enable.
 
@@ -806,7 +950,7 @@ def _build_generate(llm: BaseChatModel):
 
         logger.info(
             f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
-            f"| history=DISABLED (token-saving mode)"
+            f"| web_blocks={len(web_text_blocks)} | history=DISABLED (token-saving mode)"
         )
 
         context_parts = []
@@ -818,6 +962,18 @@ def _build_generate(llm: BaseChatModel):
             context_parts.append(f"[{i+1}] {label}\n{doc['content']}")
 
         context = "\n\n".join(context_parts) if context_parts else "(Không tìm thấy tài liệu liên quan)"
+        if web_markdown:
+            web_context = web_markdown
+        else:
+            web_context_parts = [
+                f"- {block}"
+                for block in web_text_blocks
+            ]
+            web_context = (
+                "\n\n".join(web_context_parts)
+                if web_context_parts
+                else "(Không có dữ liệu tham khảo web)"
+            )
 
         # ── History: DISABLED ────────────────────────────────────────────────────
         # To re-enable: set _build_history_context to return actual history above,
@@ -849,14 +1005,25 @@ def _build_generate(llm: BaseChatModel):
         # ── Prompt (no history) ──────────────────────────────────────────────────
         # HISTORY DISABLED: only docs + query. Each question is answered independently.
         user_content = (
-            f"Tài liệu pháp luật liên quan:\n{context}\n\n"
+            "Yêu cầu trả lời (ưu tiên nguồn):\n"
+            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web trong phần trả lời.\n"
+            "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn từ cả hai, trích căn cứ pháp lý từ RAG.\n"
+            "3) Khi RAG chưa đủ rõ/thiếu chi tiết: được phép nghiêng nhẹ theo web để hoàn thiện diễn giải.\n"
+            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, ưu tiên phần có căn cứ điều-khoản rõ ràng; không khẳng định tuyệt đối nếu còn bất định.\n"
+            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc bất kỳ cách diễn đạt nào cho thấy câu trả lời lấy từ web.\n"
+            "6) Cách diễn đạt bắt buộc: nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản), ví dụ: 'Dựa trên Luật ...'.\n"
+            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI, hoặc nội dung pipeline trong câu trả lời.\n\n"
+            f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
+            f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
 
-        response = llm.invoke([
+        prompt_messages = [
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
-        ])
+        ]
+        _dump_prompt_trace("generate", query, prompt_messages)
+        response = llm.invoke(prompt_messages)
         _log_llm_usage(response, "generate")
 
         content = response.content
@@ -868,6 +1035,8 @@ def _build_generate(llm: BaseChatModel):
             )
         else:
             answer = str(content)
+
+        answer = _sanitize_web_source_phrasing(answer)
 
         logger.info(f"[generate] answer length={len(answer)} chars")
         return {"generation": answer}
@@ -883,10 +1052,12 @@ def _build_generate_greeting(llm: BaseChatModel):
         query = state["query"]
         logger.info(f"[generate_greeting] query='{query}'")
 
-        response = llm.invoke([
+        prompt_messages = [
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
             {"role": "user", "content": query},
-        ])
+        ]
+        _dump_prompt_trace("generate_greeting", query, prompt_messages)
+        response = llm.invoke(prompt_messages)
         _log_llm_usage(response, "generate_greeting")
 
         content = response.content
@@ -1000,7 +1171,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
 
     graph.add_node("extract_query", extract_query)
     graph.add_node("classify_query", _build_classify_query(llm))
-    graph.add_node("retrieve", retrieve)
+    graph.add_node("retrieve", retrieve_rag_and_web_context)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
     # graph.add_node("summarize_history", _build_summarize_history(llm))
