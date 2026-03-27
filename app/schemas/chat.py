@@ -3,12 +3,31 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 
 
+class CrossRefChunk(BaseModel):
+    """A cross-referenced Điều fetched from Qdrant by chunk ID."""
+    id: str = Field(..., description="Chunk ID of the referenced article")
+    citation: str = Field(..., description="Display label, e.g. 'Điều 17'")
+    content: str = Field(..., description="Full text of the referenced article")
+
+
 class DocumentChunk(BaseModel):
     """Model for a document chunk."""
     id: str = Field(..., description="Document chunk ID")
     content: str = Field(..., description="Document content")
     score: float = Field(..., description="Relevance score")
     metadata: Dict[str, Any] = Field(default_factory=dict, description="Document metadata")
+    references: Optional[List[CrossRefChunk]] = Field(
+        default=None,
+        description="Cross-referenced articles auto-fetched after initial search",
+    )
+    parent_content: Optional[str] = Field(
+        default=None,
+        description="Full text of the parent Điều (for Khoản/Điểm chunks)",
+    )
+    cross_encoder_score: Optional[float] = Field(
+        default=None,
+        description="Cross-encoder rerank score (0-10 scale, higher = better)",
+    )
 
 
 class ChatRequest(BaseModel):

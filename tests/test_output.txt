@@ -1,0 +1,72 @@
+D:\5.Remote\AI\ccmg\ccmg_chatbot\tests\..\app\services\qdrant_service.py:48: UserWarning: Qdrant client version 1.15.1 is incompatible with server version 1.17.0. Major versions should match and minor version difference must not exceed 1. Set check_compatibility=False to skip version check.
+  self.client = QdrantClient(
+=================================================================
+  CROSS-REFERENCE LOOKUP TEST SUITE
+=================================================================
+
+-----------------------------------------------------------------
+TEST 1 — fetch_by_chunk_ids()
+-----------------------------------------------------------------
+2026-03-24 21:20:28 - app - INFO - Connected to Qdrant at https://7037ba53-1a6f-461f-95aa-656c3ae14e87.us-east-1-1.aws.cloud.qdrant.io
+Fetching 4 chunk_ids: ['LCC2024-D2-K1', 'LCC2024-D8', 'LCC2024-D2', 'NONEXISTENT-D99']
+2026-03-24 21:20:29 - app - INFO - fetch_by_chunk_ids: requested=4, found=3
+
+[OK] Found 3 / 3 valid chunks
+
+  [Điều 2]
+    -> Điều 2. Giải thích từ ngữ. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ c...
+
+  [Điều 2 khoản 1]
+    -> Điều 2. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ chức hành nghề công ...
+
+  [Điều 8]
+    -> Điều 8. Trách nhiệm quản lý nhà nước về công chứng. Trách nhiệm quản lý nhà nước về công chứng. Chín...
+
+[OK] Test 1 PASS — MatchAny filter hoat dong dung
+
+-----------------------------------------------------------------
+TEST 2 — legal_search() + cross-reference enrichment
+-----------------------------------------------------------------
+2026-03-24 21:20:30 - app - INFO - Connected to Qdrant at https://7037ba53-1a6f-461f-95aa-656c3ae14e87.us-east-1-1.aws.cloud.qdrant.io
+Query: 'cong chung vien la gi'
+Filters: law_id=LCC2024
+
+2026-03-24 21:20:30 - app - INFO - Legal search (cross-ref enrichment=on): cong chung vien la gi
+2026-03-24 21:20:30 - app - INFO - Encoding 1 texts...
+2026-03-24 21:20:36 - app - WARNING - EMBEDDING_DEVICE=cuda but CUDA is not available (torch.cuda.is_available()=False). Falling back to CPU.
+2026-03-24 21:20:36 - app - INFO - Loading embedding model: BAAI/bge-m3 on cpu
+2026-03-24 21:20:42 - app - INFO - Model loaded on cpu. Dimension: 1024
+2026-03-24 21:20:43 - app - INFO - Legal search done: 3 chunks, refs_fetched=0, time=12.9115s
+D:\5.Remote\AI\ccmg\ccmg_chatbot\tests\..\app\services\qdrant_service.py:48: UserWarning: Qdrant client version 1.15.1 is incompatible with server version 1.17.0. Major versions should match and minor version difference must not exceed 1. Set check_compatibility=False to skip version check.
+  self.client = QdrantClient(
+TIME: 12.9115s
+CHUNKS: 3
+REFS: Total cross-references fetched: 0
+
+  [1] Điều 73 khoản 1 (score=0.3681)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Cơ quan đại diện ngo...
+
+  [2] Điều 73 (score=0.3646)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Việc công chứng của ...
+
+  [3] Điều 5 khoản 1 (score=0.3620)
+       Điều 5. Nguyên tắc hành nghề công chứng. Tuân thủ Hiến pháp và pháp luật....
+
+[OK] Test 2 PASS — legal_search hoan thanh
+
+-----------------------------------------------------------------
+TEST 3 — legal_search() với enrich_cross_refs=False
+-----------------------------------------------------------------
+2026-03-24 21:20:44 - app - INFO - Connected to Qdrant at https://7037ba53-1a6f-461f-95aa-656c3ae14e87.us-east-1-1.aws.cloud.qdrant.io
+2026-03-24 21:20:44 - app - INFO - Legal search (cross-ref enrichment=off): nguoi yeu cau cong chung
+2026-03-24 21:20:44 - app - INFO - Encoding 1 texts...
+2026-03-24 21:20:44 - app - WARNING - EMBEDDING_DEVICE=cuda but CUDA is not available (torch.cuda.is_available()=False). Falling back to CPU.
+2026-03-24 21:20:44 - app - INFO - Loading embedding model: BAAI/bge-m3 on cpu
+2026-03-24 21:20:50 - app - INFO - Model loaded on cpu. Dimension: 1024
+2026-03-24 21:20:51 - app - INFO - Legal search done: 2 chunks, refs_fetched=0, time=7.0459s
+[OK] Test 3 PASS
+   2 chunks tra ve, khong co cross-ref nao
+
+=================================================================
+  DONE
+=================================================================

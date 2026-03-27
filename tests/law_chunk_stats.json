@@ -1,0 +1,120 @@
+{
+  "summary": {
+    "total_files": 16,
+    "total_chunks": 10431
+  },
+  "files": [
+    {
+      "file": "LDD2024_chunks.json",
+      "law_id": "LDD2024",
+      "law_no": "31/2024/QH15",
+      "law_title": "Luật đất đai 2024",
+      "chunk_count": 2622
+    },
+    {
+      "file": "LDS2015_chunks.json",
+      "law_id": "LDS2015",
+      "law_no": "91/2015/QH13",
+      "law_title": "Luật dân sự 2015",
+      "chunk_count": 2419
+    },
+    {
+      "file": "LNO2023_chunks.json",
+      "law_id": "LNO2023",
+      "law_no": "27/2023/QH15",
+      "law_title": "Luật nhà ở 2023",
+      "chunk_count": 1587
+    },
+    {
+      "file": "LKDBDS2023_chunks.json",
+      "law_id": "LKDBDS2023",
+      "law_no": "29/2023/QH15",
+      "law_title": "Luật kinh doanh bất động sản 2023",
+      "chunk_count": 812
+    },
+    {
+      "file": "LDT2025_chunks.json",
+      "law_id": "LDT2025",
+      "law_no": "143/2025/QH15",
+      "law_title": "Luật đầu tư 2025",
+      "chunk_count": 574
+    },
+    {
+      "file": "LHNGD2014_chunks.json",
+      "law_id": "LHNGD2014",
+      "law_no": "52/2014/QH13",
+      "law_title": "Luật hôn nhân và gia đình 2014",
+      "chunk_count": 574
+    },
+    {
+      "file": "LCC2024_chunks.json",
+      "law_id": "LCC2024",
+      "law_no": "46/2024/QH15",
+      "law_title": "Luật công chứng",
+      "chunk_count": 495
+    },
+    {
+      "file": "LCRT2022_chunks.json",
+      "law_id": "LCRT2022",
+      "law_no": "14/2022/QH15",
+      "law_title": "Luật phòng chống rửa tiền 2022",
+      "chunk_count": 415
+    },
+    {
+      "file": "LTHUETNDN2025_chunks.json",
+      "law_id": "LTHUETNDN2025",
+      "law_no": "67/2025/QH15",
+      "law_title": "Luật thuế thu nhập doanh nghiệp",
+      "chunk_count": 217
+    },
+    {
+      "file": "LTHUEGTGT2024_chunks.json",
+      "law_id": "LTHUEGTGT2024",
+      "law_no": "48/2024/QH15",
+      "law_title": "Luật thuế giá trị gia tăng 2024",
+      "chunk_count": 184
+    },
+    {
+      "file": "LTHUETNCN2024_chunks.json",
+      "law_id": "LTHUETNCN2024",
+      "law_no": "03/VBHN-VPQH",
+      "law_title": "Luật thuế thu nhập cá nhân",
+      "chunk_count": 184
+    },
+    {
+      "file": "LXD2025_chunks.json",
+      "law_id": "LXD2025",
+      "law_no": "154/VBHN-VPQH",
+      "law_title": "LUẬT XÂY DỰNG",
+      "chunk_count": 126
+    },
+    {
+      "file": "LTHUESDDPHINONGNGHIEP2024_chunks.json",
+      "law_id": "LTHUESDDPHINONGNGHIEP2024",
+      "law_no": "05/VBHN-VPQH",
+      "law_title": "LUẬT THUẾ SỬ DỤNG ĐẤT PHI NÔNG NGHIỆP",
+      "chunk_count": 76
+    },
+    {
+      "file": "LTHUESDDNONGNGHIEP1993_chunks.json",
+      "law_id": "LTHUESDDNONGNGHIEP1993",
+      "law_no": "23-L/CTN",
+      "law_title": "LUẬT THUẾ SỬ DỤNG ĐẤT NÔNG NGHIỆP",
+      "chunk_count": 74
+    },
+    {
+      "file": "LTHUE_SDBS_chunks.json",
+      "law_id": "LTHUE_SDBS",
+      "law_no": "71/2014/QH13",
+      "law_title": "LUẬT SỬA ĐỔI, BỔ SUNG MỘT SỐ ĐIỀU CỦA CÁC LUẬT VỀ THUẾ",
+      "chunk_count": 61
+    },
+    {
+      "file": "LDD2024_SDBS_chunks.json",
+      "law_id": "LDD2024-SDBS",
+      "law_no": "43/2024/QH15",
+      "law_title": "Luật đất đai 2024, Sửa đổi, Bổ sung",
+      "chunk_count": 11
+    }
+  ]
+}

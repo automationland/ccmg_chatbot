@@ -1,0 +1,106 @@
+=================================================================
+  CROSS-REFERENCE LOOKUP TEST SUITE
+=================================================================
+
+-----------------------------------------------------------------
+TEST 1 — fetch_by_chunk_ids()
+-----------------------------------------------------------------
+Fetching 4 chunk_ids: ['LCC2024-D2-K1', 'LCC2024-D8', 'LCC2024-D2', 'NONEXISTENT-D99']
+
+[OK] Found 3 / 3 valid chunks
+
+  [Điều 2]
+    -> Điều 2. Giải thích từ ngữ. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ c...
+
+  [Điều 2 khoản 1]
+    -> Điều 2. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ chức hành nghề công ...
+
+  [Điều 8]
+    -> Điều 8. Trách nhiệm quản lý nhà nước về công chứng. Trách nhiệm quản lý nhà nước về công chứng. Chín...
+
+[OK] Test 1 PASS — MatchAny filter hoat dong dung
+
+-----------------------------------------------------------------
+TEST 2 — legal_search() + cross-reference enrichment
+-----------------------------------------------------------------
+Query: 'cong chung vien la gi'
+Filters: law_id=LCC2024
+
+TIME: 13.5719s
+CHUNKS: 3
+REFS: Total cross-references fetched: 0
+
+  [1] Điều 73 khoản 1 (score=0.3681)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Cơ quan đại diện ngo...
+
+  [2] Điều 73 (score=0.3646)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Việc công chứng của ...
+
+  [3] Điều 5 khoản 1 (score=0.3620)
+       Điều 5. Nguyên tắc hành nghề công chứng. Tuân thủ Hiến pháp và pháp luật....
+
+[OK] Test 2 PASS — legal_search hoan thanh
+
+-----------------------------------------------------------------
+TEST 3 — legal_search() với enrich_cross_refs=False
+-----------------------------------------------------------------
+[OK] Test 3 PASS
+   2 chunks tra ve, khong co cross-ref nao
+
+=================================================================
+  DONE
+=================================================================
+=================================================================
+  CROSS-REFERENCE LOOKUP TEST SUITE
+=================================================================
+
+-----------------------------------------------------------------
+TEST 1 — fetch_by_chunk_ids()
+-----------------------------------------------------------------
+Fetching 4 chunk_ids: ['LCC2024-D2-K1', 'LCC2024-D8', 'LCC2024-D2', 'NONEXISTENT-D99']
+
+[OK] Found 3 / 3 valid chunks
+
+  [Điều 2]
+    -> Điều 2. Giải thích từ ngữ. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ c...
+
+  [Điều 2 khoản 1]
+    -> Điều 2. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ chức hành nghề công ...
+
+  [Điều 8]
+    -> Điều 8. Trách nhiệm quản lý nhà nước về công chứng. Trách nhiệm quản lý nhà nước về công chứng. Chín...
+
+[OK] Test 1 PASS — MatchAny filter hoat dong dung
+
+-----------------------------------------------------------------
+TEST 2 — legal_search() + cross-reference enrichment
+-----------------------------------------------------------------
+Query: 'co quan dai dien ngoai giao duoc cong chung giao dich'
+Filters: law_id=LCC2024
+
+TIME: 21.2907s
+CHUNKS: 3
+REFS: Total cross-references fetched: 1
+
+  [1] Điều 73 (score=0.4441)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Việc công chứng của ...
+
+  [2] Điều 73 khoản 1 (score=0.4369)
+       Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việt Nam ở nước ngoài. Cơ quan đại diện ngo...
+
+  [3] Điều 2 khoản 1 (score=0.4272)
+       Điều 2. Giải thích từ ngữ. Công chứng là dịch vụ công do công chứng viên của tổ chức hành nghề công chứng thực hiện để c...
+       -> Cross-refs (1):
+         - [Điều 73] Điều 73. Việc công chứng của cơ quan đại diện nước Cộng hòa xã hội chủ nghĩa Việ...
+
+[OK] Test 2 PASS — legal_search hoan thanh
+
+-----------------------------------------------------------------
+TEST 3 — legal_search() với enrich_cross_refs=False
+-----------------------------------------------------------------
+[OK] Test 3 PASS
+   2 chunks tra ve, khong co cross-ref nao
+
+=================================================================
+  DONE
+=================================================================

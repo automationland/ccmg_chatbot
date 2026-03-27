@@ -1,13 +1,18 @@
 """Search service — wraps QdrantManager and returns typed schema responses."""
 import time
 from functools import lru_cache
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Set
 
 from app.core.exceptions import ChatRetrievalError
-from app.schemas.chat import DocumentChunk
+from app.schemas.chat import DocumentChunk, CrossRefChunk
 from app.schemas.data import SearchResponse
 from app.services.qdrant_service import QdrantManager
 from app.core.logger import logger
+
+
+# Cross-reference fetch limits — tránh bùng nổ context LLM
+MAX_CROSS_REFS_PER_CHUNK = 3   # Tối đa 3 điều dẫn chiếu / chunk
+MAX_TOTAL_REFS = 6             # Tổng dẫn chiếu tối đa cho cả batch kết quả
 
 
 class SearchService:
@@ -25,6 +30,7 @@ class SearchService:
         dense_candidates: Optional[int] = None,
         sparse_candidates: Optional[int] = None,
         rrf_candidates: Optional[int] = None,
+        enrich_cross_refs: bool = True,
     ) -> SearchResponse:
         """
         Search for relevant documents and return a typed SearchResponse.
@@ -37,6 +43,7 @@ class SearchService:
             dense_candidates: Stage-1 dense pool size (hybrid only)
             sparse_candidates: Stage-1 sparse pool size (hybrid only)
             rrf_candidates: Stage-2 RRF output size (hybrid only)
+            enrich_cross_refs: Auto-fetch cross-referenced Điều and attach to chunks.
 
         Returns:
             SearchResponse with typed DocumentChunk list.
@@ -53,7 +60,6 @@ class SearchService:
                 sparse_candidates=sparse_candidates,
                 rrf_candidates=rrf_candidates,
             )
-            execution_time = round(time.perf_counter() - start_time, 4)
             chunks = [
                 DocumentChunk(
                     id=str(doc["id"]),
@@ -63,6 +69,16 @@ class SearchService:
                 )
                 for doc in raw
             ]
+
+            if enrich_cross_refs and chunks:
+                self._enrich_with_cross_refs(chunks)
+
+            execution_time = round(time.perf_counter() - start_time, 4)
+            ref_count = sum(len(c.references or []) for c in chunks)
+            logger.info(
+                f"Search done: {len(chunks)} chunks, "
+                f"search_type={search_type}, refs={ref_count}, time={execution_time}s"
+            )
             return SearchResponse(
                 query=query,
                 results=chunks,
@@ -73,6 +89,51 @@ class SearchService:
             raise
         except Exception as exc:
             raise ChatRetrievalError(f"Search service failed: {exc}") from exc
+
+    def _enrich_with_cross_refs(self, chunks: List[DocumentChunk]) -> None:
+        """
+        In-place: fetch cross_references cho tất cả chunks trong một batch call.
+
+        Chiến lược:
+          - Gom tất cả chunk_id cần fetch từ mọi chunk (có giới hạn)
+          - Một lần gọi fetch_by_chunk_ids() duy nhất → tối thiểu latency
+          - Phân phát kết quả lại cho từng chunk
+        """
+        ref_to_chunks: Dict[str, List[int]] = {}
+        seen_ids: Set[str] = {c.id for c in chunks}
+
+        for idx, chunk in enumerate(chunks):
+            cross_refs: List[str] = chunk.metadata.get("cross_references") or []
+            added = 0
+            for ref_id in cross_refs:
+                if added >= MAX_CROSS_REFS_PER_CHUNK:
+                    break
+                if ref_id in seen_ids:
+                    continue
+                ref_to_chunks.setdefault(ref_id, []).append(idx)
+                seen_ids.add(ref_id)
+                added += 1
+
+        all_ref_ids = list(ref_to_chunks.keys())[:MAX_TOTAL_REFS]
+        if not all_ref_ids:
+            return
+
+        fetched: Dict[str, Dict[str, Any]] = self.qdrant.fetch_by_chunk_ids(all_ref_ids)
+
+        for ref_id in all_ref_ids:
+            doc = fetched.get(ref_id)
+            if not doc:
+                continue
+            ref_chunk = CrossRefChunk(
+                id=ref_id,
+                citation=doc["metadata"].get("exact_citation") or ref_id,
+                content=doc["content"],
+            )
+            for chunk_idx in ref_to_chunks[ref_id]:
+                chunk = chunks[chunk_idx]
+                if chunk.references is None:
+                    chunk.references = []
+                chunk.references.append(ref_chunk)
 
 
     def lookup_by_filter(

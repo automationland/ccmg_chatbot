@@ -17,6 +17,7 @@ from qdrant_client.models import (
     Filter,
     FieldCondition,
     MatchValue,
+    MatchAny,
     PayloadSchemaType
 )
 from app.config.settings import get_settings
@@ -664,6 +665,54 @@ class QdrantManager:
             }
             for record in records
         ]
+
+    def fetch_by_chunk_ids(
+        self,
+        chunk_ids: List[str],
+        collection_name: Optional[str] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """
+        Batch-fetch documents by their exact chunk IDs (no vector search).
+
+        Used by _enrich_with_cross_refs to resolve cross-references
+        without re-running semantic search.
+
+        Args:
+            chunk_ids: List of chunk IDs to retrieve.
+            collection_name: Override collection name.
+
+        Returns:
+            Dict mapping chunk_id → doc dict. Missing IDs are simply absent.
+        """
+        col = collection_name or self.collection_name
+        if not chunk_ids:
+            return {}
+
+        try:
+            records, _ = self.client.scroll(
+                collection_name=col,
+                scroll_filter=Filter(
+                    must=[
+                        FieldCondition(key="chunk_id", match=MatchAny(any=chunk_ids))
+                    ]
+                ),
+                limit=len(chunk_ids),
+                with_payload=True,
+                with_vectors=False,
+            )
+        except Exception as e:
+            logger.error(f"Qdrant fetch_by_chunk_ids failed: {e}")
+            return {}
+
+        return {
+            str(record.id): {
+                'id': str(record.id),
+                'score': 1.0,
+                'content': record.payload.get('content', ''),
+                'metadata': {k: v for k, v in record.payload.items() if k != 'content'},
+            }
+            for record in records
+        }
 
     def delete_collection(self, collection_name: Optional[str] = None):
         """Delete the collection."""
