@@ -705,7 +705,7 @@ def _retrieve_rag_docs(state: CCMGState) -> dict:
     return {"retrieved_docs": docs}
 
 
-def retrieve(state: CCMGState) -> dict:
+def retrieve_rag_and_web_context(state: CCMGState) -> dict:
     """Run RAG retrieval and SerpAPI AI mode in parallel, then merge outputs."""
     query = state["query"]
     query_type = state.get("query_type", "")
@@ -1171,7 +1171,7 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
 
     graph.add_node("extract_query", extract_query)
     graph.add_node("classify_query", _build_classify_query(llm))
-    graph.add_node("retrieve", retrieve)
+    graph.add_node("retrieve", retrieve_rag_and_web_context)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
     # graph.add_node("summarize_history", _build_summarize_history(llm))
