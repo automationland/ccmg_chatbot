@@ -705,7 +705,7 @@ class QdrantManager:
             return {}
 
         return {
-            str(record.id): {
+            str(record.payload.get("chunk_id", str(record.id))): {
                 'id': str(record.id),
                 'score': 1.0,
                 'content': record.payload.get('content', ''),

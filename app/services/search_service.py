@@ -121,7 +121,7 @@ class SearchService:
         fetched: Dict[str, Dict[str, Any]] = self.qdrant.fetch_by_chunk_ids(all_ref_ids)
 
         for ref_id in all_ref_ids:
-            doc = fetched.get(ref_id)
+            doc = fetched.get(ref_id)  # fetched keyed by chunk_id
             if not doc:
                 continue
             ref_chunk = CrossRefChunk(
