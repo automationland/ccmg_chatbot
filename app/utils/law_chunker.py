@@ -209,9 +209,9 @@ def chunk_law_document(
     CLAUSE_RE = re.compile(r'^\s*(\d+)\.\s*(.*)$', re.UNICODE)
     # ĐIỂM — "<chữ cái>) hoặc <chữ cái>. <nội dung>" (a) b) hoặc a. b. ...)
     POINT_RE = re.compile(r'^\s*([a-zA-ZđĐ])[\)\.] ?(.*)$', re.UNICODE)
-    # CROSS-REFERENCE — "theo Điều N" / "tại Điều N" / "quy định tại Điều N"
+    # CROSS-REFERENCE — hỗ trợ nhiều điều (vd: "tại các điều 228, 229, 230 và 236")
     CROSS_REF_RE = re.compile(
-        r'Điều\s*(\d+)',
+        r'(?:các\s+)?điều\s+((?:\d+\b(?:[,\s]*và\s+|,\s*|\s*)?)+)',
         re.UNICODE | re.IGNORECASE
     )
 
@@ -300,15 +300,20 @@ def chunk_law_document(
         return f"Điều {a_no}" + (f". {t}" if t else "")
 
     def extract_cross_refs(content: str) -> List[str]:
-        """Trích xuất danh sách chunk_id dẫn chiếu từ nội dung."""
+        """Trích xuất danh sách chunk_id dẫn chiếu từ nội dung.
+        Hỗ trợ đọc 'các điều 228, 229 và 230'."""
         refs: List[str] = []
         seen: Set[int] = set()
         for m in CROSS_REF_RE.finditer(content):
-            n = int(m.group(1))
-            if n not in seen and n != article_no:
-                seen.add(n)
-                refs.append(f"{law_id}-D{n}")
-        return refs[:3]
+            num_str = m.group(1)
+            # Tách tất cả các số có trong chuỗi num_str
+            numbers = re.findall(r'\d+', num_str)
+            for num in numbers:
+                n = int(num)
+                if n not in seen and n != article_no:
+                    seen.add(n)
+                    refs.append(f"{law_id}-D{n}")
+        return refs[:10] if refs else []
 
     def flush_article_intro():
         nonlocal article_intro_buf, article_intro_line_count

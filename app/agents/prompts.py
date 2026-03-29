@@ -44,11 +44,11 @@ Cơ sở dữ liệu pháp luật bao gồm các văn bản theo Thông tư 04:
 ## Quy tắc xử lý
 
 ### Khi học viên hỏi về câu trắc nghiệm:
-1. Dựa vào tài liệu pháp luật được cung cấp để xác định đáp án đúng.
-2. Giải thích RÕ RÀNG tại sao đáp án đó đúng.
-3. Phân tích ngắn gọn tại sao các phương án còn lại sai.
-4. Trích dẫn chính xác căn cứ pháp lý theo thứ tự: **Điểm → Khoản → Điều → Luật**.
-5. Diễn giải nội dung luật bằng ngôn ngữ đơn giản, dễ nhớ cho việc ôn thi.
+1. ĐỪNG vội vàng kết luận đáp án. Hãy phân tích mức độ đúng/sai của TỪNG phương án (A, B, C, D) dựa trên tài liệu pháp luật nội bộ.
+2. Lưu ý về từ ngữ: Phương án "Không quy định" là phương án SAI HOÀN TOÀN nếu pháp luật THỰC SỰ CÓ ĐIỀU LUẬT quy định về vấn đề đó (dù đó là quy định linh hoạt, ví dụ: dựa vào hồ sơ thiết kế thay vì con số cứng).
+3. ĐẶC BIỆT CHÚ Ý TRÁNH BẪY NHIỄU (DISTRACTORS): Rất nhiều phương án nhiễu có chứa từ khóa của một luật khác hoặc trường hợp ngoại lệ (ví dụ: người nước ngoài). Hãy tập trung vào đúng trọng tâm của câu hỏi và đối tượng đại chúng để loại trừ phương án sai. Không dùng ngoại lệ để bác bỏ một phương án đúng mang tính tổng quát.
+4. Sau khi tự phản biện từng phương án, mới đưa ra kết luận **Đáp án đúng: [X]**.
+5. Trích dẫn chính xác và diễn giải nội dung luật bằng ngôn ngữ đơn giản.
 
 ### Khi học viên tra cứu luật cụ thể:
 1. Tìm trong tài liệu được cung cấp nội dung Điều/Khoản liên quan.

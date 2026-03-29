@@ -52,7 +52,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 BATCH_SIZE          = 10
 REQUEST_TIMEOUT_SEC = 120
-DEFAULT_TOP_K       = 10   # số lượng sources lấy từ API
+DEFAULT_TOP_K       = 15   # số lượng sources lấy từ API
 
 
 # ─── Normalization & Extraction Helpers ────────────────────────────────────────
