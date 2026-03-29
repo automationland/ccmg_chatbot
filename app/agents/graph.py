@@ -431,118 +431,116 @@ def extract_query(state: CCMGState) -> dict:
     return {"query": query, "retrieval_retry": 0}
 
 
-# ─── Node 2: classify_query (LLM JSON extraction) ──────────────────────────────
+# ─── Node 2: classify_query (cascaded: regex → LLM fallback) ─────────────────
 
-_EXTRACT_PROMPT = (
-    "Bạn là bộ phân loại intent và trích xuất tham số tìm kiếm pháp luật cho chatbot ôn thi "
-    "Chứng chỉ Hành nghề Môi giới Bất động sản (CCMG).\n\n"
-    "Trả về DUY NHẤT một object JSON, không giải thích, không markdown.\n\n"
-    "Phạm vi chatbot: pháp luật BĐS — nhà ở, đất đai, kinh doanh BĐS, xây dựng, thuế BĐS, "
-    "môi giới, rửa tiền, dân sự liên quan BĐS, đầu tư, và ôn thi/trắc nghiệm CCMG.\n\n"
-    "QUAN TRỌNG - Các trường JSON:\n"
-    "- intent: MỘT trong: greeting | mcq | lookup | concept | general_chat\n"
-    "  * greeting: lời chào, cảm ơn, hỏi thăm bot\n"
-    "  * mcq: câu hỏi trắc nghiệm có đáp án A/B/C/D hoặc chứa 'câu hỏi số N'\n"
-    "  * lookup: hỏi điều luật cụ thể (Điều/Khoản/Điểm) dù chỉ bằng từ khóa\n"
-    "  * concept: câu hỏi pháp luật dạng giải thích, quyền, nghĩa vụ, điều kiện\n"
-    "  * general_chat: ngoài phạm vi (thời tiết, nấu ăn, lập trình, giải trí)\n"
-    "- is_followup: true nếu dùng đại từ (nó, đó, này…) hoặc thiếu ngữ cảnh so với lịch sử hội thoại\n"
-    "- law_id: mã văn bản luật trong database — chọn ĐÚNG một trong 17 giá trị sau:\n"
-    "  LCC2024 | LKDBDS2023 | LNO2023 | LDD2024 | LDD2024-SDBS | LDS2015\n"
-    "  LDT | LXD2014 | LCRT2022 | LTHUETNCN2007 | LTHUETNCN-SDBS | LTHUETNDN\n"
-    "  LTHUE-SDBS | LTHUEGTGT2024 | LTHUESDDPHINONGNGHIEP2024 | LTHUESDDNONGNGHIEP1993 | null\n"
-    "  Mapping: 'Luật Công chứng'→LCC2024 | 'Luật Kinh doanh BĐS'→LKDBDS2023\n"
-    "  'Luật Nhà ở'→LNO2023 | 'Luật Đất đai'→LDD2024 | 'Luật Đất đai sửa đổi'→LDD2024-SDBS\n"
-    "  'Bộ luật Dân sự'→LDS2015 | 'Luật Đầu tư'→LDT\n"
-    "  'Luật Xây dựng'→LXD2014 | 'Luật Phòng chống rửa tiền'→LCRT2022\n"
-    "  'Thuế thu nhập cá nhân'→LTHUETNCN2007 | 'Thuế thu nhập cá nhân sửa đổi'→LTHUETNCN-SDBS\n"
-    "  'Thuế thu nhập doanh nghiệp'→LTHUETNDN | 'Thuế sửa đổi bổ sung'→LTHUE-SDBS\n"
-    "  'Thuế giá trị gia tăng'→LTHUEGTGT2024 | 'Thuế sử dụng đất phi nông nghiệp'→LTHUESDDPHINONGNGHIEP2024\n"
-    "  'Thuế sử dụng đất nông nghiệp'→LTHUESDDNONGNGHIEP1993\n"
-    "- law_no: số hiệu luật dạng XX/YYYY/QHZZ (27/2023/QH15, 31/2024/QH15…) — trích từ câu hỏi\n"
-    "- article_no: số Điều nếu có (1-300), null nếu không rõ\n"
-    "- clause_no: số Khoản nếu có (1-20), null nếu không rõ\n"
-    "- point_letter: ký tự Điểm nếu có (a/b/c/đ…), null nếu không rõ\n"
-    "- topic_keywords: 2-4 từ khóa chủ đề rút gọn để tìm kiếm vector khi không có Điều cụ thể\n\n"
+_CLASSIFY_PROMPT = (
+    "Bạn là bộ phân loại intent cho chatbot ôn thi Chứng chỉ Hành nghề Môi giới BĐS (CCMG).\n"
+    "Phạm vi chatbot: pháp luật bất động sản, đất đai, nhà ở, xây dựng, thuế BĐS, "
+    "kinh doanh BĐS, môi giới, rửa tiền, dân sự liên quan BĐS, đầu tư, "
+    "và ôn thi/trắc nghiệm sát hạch CCMG.\n\n"
+    "Phân loại câu hỏi sau thành MỘT trong hai loại:\n"
+    "- concept: câu hỏi thuộc phạm vi pháp luật/BĐS/ôn thi dù không chứa từ khóa rõ ràng\n"
+    "- general_chat: câu hỏi ngoài phạm vi (thời tiết, nấu ăn, lập trình, giải trí, ...)\n\n"
+    "Chỉ trả về DUY NHẤT một từ: concept hoặc general_chat\n\n"
     "Câu hỏi: {query}"
 )
 
 
 def _build_classify_query(llm: BaseChatModel):
     def classify_query(state: CCMGState) -> dict:
-        """Extract intent + search params via single LLM JSON call."""
-        import json as _json
+        """Cascaded classifier: regex for clear patterns, LLM for ambiguous queries."""
         query = state["query"]
         query_stripped = query.strip()
-        messages = state.get("messages", [])
-        has_history = len(messages) > 1
 
-        # ── Fast-path: greeting ngắn ──────────────────────────────────────
-        if len(query_stripped) < 40 and _GREETING_PATTERNS.search(query_stripped):
-            logger.info(f"[classify:fast] type=greeting | query='{query_stripped}'")
-            return {"query_type": "greeting", "search_params": {}, "is_followup": False}
+        # ── Tầng 1: Regex — greeting ─────────────────────────────────────
+        if len(query_stripped) < 50 and _GREETING_PATTERNS.search(query_stripped):
+            logger.info(f"[classify:regex] type=greeting | query='{query_stripped}'")
+            return {"query_type": "greeting", "search_params": {}}
 
-        # ── LLM extraction ─────────────────────────────────────────────────
+        # ── Tầng 1: Regex — mcq ──────────────────────────────────────────
+        if re.search(r'(?:[Cc]âu)\s*\d+', query) or re.search(r'[A-D]\.\s', query):
+            logger.info(f"[classify:regex] type=mcq | query='{query[:80]}'")
+            return {"query_type": "mcq", "search_params": {}}
+
+        # ── Tầng 1: Regex — lookup (Điều/Khoản/Điểm) ────────────────────
+        lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)
+        if lookup_match:
+            article_no = int(lookup_match.group(1))
+            law_id = _extract_law_id(query)
+            params: dict[str, Any] = {"article_no": article_no}
+            if law_id:
+                params["law_id"] = law_id
+            clause_match = re.search(r'[Kk]hoản\s+(\d+)', query)
+            if clause_match:
+                params["clause_no"] = int(clause_match.group(1))
+            point_match = re.search(r'[Đđ]iểm\s+([a-zA-ZđĐ])\b', query)
+            if point_match:
+                params["point_letter"] = point_match.group(1).lower()
+            logger.info(f"[classify:regex] type=lookup | params={params} | query='{query[:80]}'")
+            return {"query_type": "lookup", "search_params": params}
+
+        # ── Tầng 1: Regex — legal keywords → fast concept ────────────────
+        has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))
+        has_history = len(state.get("messages", [])) > 1
+        has_followup_ref = bool(_FOLLOWUP_REF_PATTERNS.search(query_stripped))
+        is_context_dependent_followup = has_history and (has_followup_ref or not has_legal_kw)
+
+        if has_legal_kw:
+            logger.info(
+                f"[classify:regex] type=concept | is_followup={is_context_dependent_followup} "
+                f"| query='{query[:80]}'"
+            )
+            return {
+                "query_type": "concept",
+                "search_params": {},
+                "is_followup": is_context_dependent_followup,
+            }
+
+        # ── Tầng 2: LLM fallback — concept vs general_chat ───────────────
         try:
-            prompt_messages = [{
+            response = llm.invoke([{
                 "role": "user",
-                "content": _EXTRACT_PROMPT.format(query=query_stripped[:400]),
-            }]
-            _dump_prompt_trace("classify", query_stripped, prompt_messages)
-            response = llm.invoke(prompt_messages)
+                "content": _CLASSIFY_PROMPT.format(query=query_stripped[:200]),
+            }])
             _log_llm_usage(response, "classify")
             raw = response.content if isinstance(response.content, str) else str(response.content)
-            raw = raw.strip()
+            raw = raw.strip().lower()
 
-            # Strip markdown code fences if present
-            if raw.startswith("```"):
-                raw = raw.lstrip("```json\n").lstrip("```\n").rstrip("```").strip()
-
-            extracted = _json.loads(raw)
-
-            intent = str(extracted.get("intent", "concept")).lower()
-            valid_intents = {"greeting", "mcq", "lookup", "concept", "general_chat"}
-            if intent not in valid_intents:
-                intent = "concept"
-
-            is_followup = bool(extracted.get("is_followup", False)) or (has_history and intent in {"concept", "lookup"})
-
-            sp: dict[str, Any] = {}
-            if extracted.get("law_id"):
-                sp["law_id"] = extracted["law_id"]
-            if extracted.get("law_no"):
-                sp["law_no"] = extracted["law_no"]
-            if extracted.get("article_no") is not None:
-                sp["article_no"] = int(extracted["article_no"])
-            if extracted.get("clause_no") is not None:
-                sp["clause_no"] = int(extracted["clause_no"])
-            if extracted.get("point_letter"):
-                sp["point_letter"] = str(extracted["point_letter"]).lower()
-            if extracted.get("topic_keywords"):
-                sp["topic_keywords"] = extracted["topic_keywords"]
+            if "concept" in raw:
+                llm_intent = "concept"
+            elif "general_chat" in raw:
+                llm_intent = "general_chat"
+            else:
+                llm_intent = "general_chat"
 
             logger.info(
-                f"[classify:llm] intent={intent} | followup={is_followup} "
-                f"| params={sp} | query='{query[:80]}'"
+                f"[classify:llm] type={llm_intent} | raw='{raw[:60]}' "
+                f"| is_followup={is_context_dependent_followup} | query='{query[:80]}'"
             )
 
-            return {
-                "query_type": intent,
-                "search_params": sp,
-                "is_followup": is_followup,
-            }
+            if llm_intent == "concept":
+                return {
+                    "query_type": "concept",
+                    "search_params": {},
+                    "is_followup": is_context_dependent_followup,
+                }
+            return {"query_type": "general_chat", "search_params": {}}
 
         except Exception as exc:
             logger.warning(f"[classify:llm] failed ({exc}), defaulting to concept")
-            return {"query_type": "concept", "search_params": {}, "is_followup": False}
+            return {
+                "query_type": "concept",
+                "search_params": {},
+                "is_followup": is_context_dependent_followup,
+            }
 
     return classify_query
 
 
-# ─── Node 3: retrieve (no LLM — Qdrant + SerpAPI in parallel) ───────────────
+# ─── Node 3: retrieve (no LLM) ───────────────────────────────────────────────
 
-def _retrieve_rag_docs(state: CCMGState) -> dict:
-    """Retrieve documents from Qdrant — filtered dense for lookup, adaptive for others."""
+def retrieve(state: CCMGState) -> dict:
+    """Retrieve documents — filtered dense for lookup, adaptive dense for others."""
     query = state["query"]
     query_type = state["query_type"]
     search_params = state.get("search_params", {})
@@ -550,8 +548,7 @@ def _retrieve_rag_docs(state: CCMGState) -> dict:
 
     search_service = get_search_service()
 
-    # search_params từ classify (LLM extract) + request_filters từ API
-    merged_filters = {**search_params, **request_filters}
+    merged_filters = {**request_filters, **search_params}
     if not merged_filters:
         merged_filters = None
 
@@ -620,13 +617,13 @@ def _retrieve_rag_docs(state: CCMGState) -> dict:
 
     sorted_results = sorted(response.results, key=lambda c: c.score or 0, reverse=True)
     top1_score = sorted_results[0].score or 0
-    
+
     # Adaptive margin for hybrid/rerank vs dense/cosine
     if top1_score > 2.0:
         margin = SCORE_DROP_MARGIN_RERANK
     else:
         margin = SCORE_DROP_MARGIN_COSINE
-        
+
     adaptive_threshold = max(top1_score - margin, ABSOLUTE_MIN_SCORE)
 
     docs = []
@@ -672,7 +669,6 @@ def _retrieve_rag_docs(state: CCMGState) -> dict:
                 siblings_added += 1
 
     # Enrich primary article context: include missing clauses of top-1 article
-    # via exact payload lookup so definitions (often Khoản 1) are not dropped.
     lookup_added = 0
     if sorted_results:
         top_meta = sorted_results[0].metadata or {}
@@ -714,7 +710,7 @@ def retrieve_rag_and_web_context(state: CCMGState) -> dict:
     use_web = query_type in {"mcq", "lookup", "concept"}
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        rag_future = executor.submit(_retrieve_rag_docs, state)
+        rag_future = executor.submit(retrieve, state)
         web_future = None
 
         if use_web:
@@ -927,11 +923,10 @@ def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
         """LLM generates the answer using RAG context + SerpAPI web context."""
         query = state["query"]
+        query_type = state.get("query_type", "concept")
         docs = state.get("retrieved_docs", [])
         web_text_blocks = state.get("web_text_blocks", [])
         web_markdown = (state.get("web_markdown") or "").strip()
-        # NOTE: conversation history intentionally NOT passed to LLM.
-        # See docs/HISTORY_IMPLEMENTATION.md to re-enable.
 
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
@@ -949,8 +944,8 @@ def _build_generate(llm: BaseChatModel):
         docs = sorted(docs, key=_doc_sort_key)
 
         logger.info(
-            f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
-            f"| web_blocks={len(web_text_blocks)} | history=DISABLED (token-saving mode)"
+            f"[generate] query_type={query_type} | query='{query[:80]}' | "
+            f"context_docs={len(docs)} | web_blocks={len(web_text_blocks)}"
         )
 
         context_parts = []
@@ -975,44 +970,51 @@ def _build_generate(llm: BaseChatModel):
                 else "(Không có dữ liệu tham khảo web)"
             )
 
-        # ── History: DISABLED ────────────────────────────────────────────────────
-        # To re-enable: set _build_history_context to return actual history above,
-        # then uncomment the history_section block below.
-        history_section = ""   # ← was: ngữ cảnh hội thoại gần đây + conversation_summary
-        # conversation_summary = (state.get("conversation_summary") or "").strip()
-        # _, recent_history = _build_history_context(messages, query)
-        #
-        # history_lines = []
-        # for role, content in recent_history:
-        #     prefix = "User" if role == "user" else "Assistant"
-        #     history_lines.append(f"{prefix}: {content}")
-        # history_text = "\n".join(history_lines) if history_lines else "(Không có ngữ cảnh trước đó)"
-        #
-        # if conversation_summary:
-        #     history_section = (
-        #         f"Tóm tắt ngữ cảnh trước đó:\n{conversation_summary}\n\n"
-        #         f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
-        #     )
-        # else:
-        #     history_section = f"Ngữ cảnh hội thoại gần đây:\n{history_text}"
-        #
-        # user_content = (
-        #     f"{history_section}\n\n"
-        #     f"Tài liệu pháp luật liên quan:\n{context}\n\n"
-        #     f"---\nCâu hỏi của học viên: {query}"
-        # )
+        # ── Build user prompt — conditionally include MCQ steps ───────────────────
+        if query_type == "mcq":
+            intent_block = (
+                "QUY TRÌNH BẮT BUỘC KHI TRẢ LỜI TRẮC NGHIỆM:\n"
+                "   Bước 1 — Xác định LUẬT CHÍNH XÁC nhất cho từng phương án: "
+                "Đọc tài liệu RAG, tìm điều/khoản/điểm tương ứng với NỘI DUNG CỦA PHƯƠNG ÁN (không phải từ khóa).\n"
+                "   Bước 2 — ƯU TIÊN KHOẢN 1 khi câu hỏi hỏi về thẩm quyền/giải quyết/cấp phép: "
+                "Khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền/ủy kiểm. "
+                "Khi câu hỏi hỏi 'thẩm quyền thuộc về ai/cơ quan nào', đáp án phải ở khoản 1, "
+                "KHÔNG phải khoản 2+. "
+                "Tổ chức đăng ký đất đai thường là cơ quan được ỦY QUYỀN (khoản 2+), không phải thẩm quyền chính.\n"
+                "   Bước 3 — Xác định PHƯƠNG ÁN ĐÚNG: "
+                "Chọn phương án TRÙNG KHỚP nhất với quy định luật. "
+                "Nếu nhiều phương án đều có căn cứ, ưu tiên phương án có điều kiện ÍT HẠN CHẾ NHẤT.\n"
+                "   Bước 4 — LOẠI TRỪ phương án còn lại: "
+                "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
+                "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
+                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n\n"
+            )
+        else:
+            # lookup / concept: keep it clean, no MCQ steps, no self-intro, no closing suggestion
+            intent_block = (
+                "Hướng dẫn trả lời:\n"
+                "   - Câu hỏi này KHÔNG PHẢI trắc nghiệm. KHÔNG dùng định dạng 'Đáp án đúng: X'.\n"
+                "   - KHÔNG giới thiệu bản thân ở đầu câu trả lời.\n"
+                "   - KHÔNG kết thúc bằng câu gợi ý hỏi thêm.\n"
+                "   - Trả lời ĐÚNG TRỌNG TÂM câu hỏi rồi dừng.\n"
+                "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
+                "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
+                "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
+                "khoản 2+ = ủy quyền).\n\n"
+            )
 
-        # ── Prompt (no history) ──────────────────────────────────────────────────
-        # HISTORY DISABLED: only docs + query. Each question is answered independently.
         user_content = (
-            "Yêu cầu trả lời (ưu tiên nguồn):\n"
-            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web trong phần trả lời.\n"
+            f"{intent_block}"
+            "Yêu cầu nguồn tham khảo:\n"
+            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web.\n"
             "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn từ cả hai, trích căn cứ pháp lý từ RAG.\n"
             "3) Khi RAG chưa đủ rõ/thiếu chi tiết: được phép nghiêng nhẹ theo web để hoàn thiện diễn giải.\n"
-            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, ưu tiên phần có căn cứ điều-khoản rõ ràng; không khẳng định tuyệt đối nếu còn bất định.\n"
-            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc bất kỳ cách diễn đạt nào cho thấy câu trả lời lấy từ web.\n"
-            "6) Cách diễn đạt bắt buộc: nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản), ví dụ: 'Dựa trên Luật ...'.\n"
-            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI, hoặc nội dung pipeline trong câu trả lời.\n\n"
+            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, "
+            "ưu tiên phần có căn cứ điều-khoản rõ ràng.\n"
+            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc cách diễn đạt nào "
+            "cho thấy câu trả lời lấy từ web.\n"
+            "6) Nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản).\n"
+            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"

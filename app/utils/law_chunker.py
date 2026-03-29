@@ -22,7 +22,7 @@ Usage:
 import re
 import unicodedata
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Set
 
 from app.core.logger import logger
 from app.utils.docx_reader import read_docx
@@ -209,6 +209,11 @@ def chunk_law_document(
     CLAUSE_RE = re.compile(r'^\s*(\d+)\.\s*(.*)$', re.UNICODE)
     # ĐIỂM — "<chữ cái>) hoặc <chữ cái>. <nội dung>" (a) b) hoặc a. b. ...)
     POINT_RE = re.compile(r'^\s*([a-zA-ZđĐ])[\)\.] ?(.*)$', re.UNICODE)
+    # CROSS-REFERENCE — hỗ trợ nhiều điều (vd: "tại các điều 228, 229, 230 và 236")
+    CROSS_REF_RE = re.compile(
+        r'(?:các\s+)?điều\s+((?:\d+\b(?:[,\s]*và\s+|,\s*|\s*)?)+)',
+        re.UNICODE | re.IGNORECASE
+    )
 
     # ===== PASS 1: PRE-SCAN =====
     chapters_nums, articles_nums = [], []
@@ -271,7 +276,7 @@ def chunk_law_document(
     expecting_article_title: bool = False
 
     article_intro_buf: str = ""
-    article_has_any_chunk: bool = False
+    article_intro_line_count: int = 0
 
     clause_no: Optional[int] = None
     clause_buf: str = ""
@@ -286,17 +291,38 @@ def chunk_law_document(
     expected_article: Optional[int] = None
     seeking_article: bool = False
 
+    # Track IDs để build children/siblings
+    article_clause_ids: List[str] = []
+    clause_point_ids: List[str] = []
+
     def build_article_header(a_no: int, a_title: str) -> str:
         t = (a_title or "").strip()
         return f"Điều {a_no}" + (f". {t}" if t else "")
 
+    def extract_cross_refs(content: str) -> List[str]:
+        """Trích xuất danh sách chunk_id dẫn chiếu từ nội dung.
+        Hỗ trợ đọc 'các điều 228, 229 và 230'."""
+        refs: List[str] = []
+        seen: Set[int] = set()
+        for m in CROSS_REF_RE.finditer(content):
+            num_str = m.group(1)
+            # Tách tất cả các số có trong chuỗi num_str
+            numbers = re.findall(r'\d+', num_str)
+            for num in numbers:
+                n = int(num)
+                if n not in seen and n != article_no:
+                    seen.add(n)
+                    refs.append(f"{law_id}-D{n}")
+        return refs[:10] if refs else []
+
     def flush_article_intro():
-        nonlocal article_intro_buf, article_has_any_chunk
+        nonlocal article_intro_buf, article_intro_line_count
         content = article_intro_buf.strip()
         if not content:
             return
         cid = f"{law_id}-D{article_no}"
         exact = f"Điều {article_no}"
+        title_line = f"Điều {article_no}. {article_title}".strip() if article_title else f"Điều {article_no}"
         meta = {
             "law_no": law_no, "law_title": law_title, "law_id": law_id,
             "issued_date": issued_date, "effective_date": effective_date,
@@ -306,14 +332,15 @@ def chunk_law_document(
             "article_no": article_no, "article_title": article_title or None,
             "clause_no": None, "clause_intro": None,
             "point_id": f"dieu_{article_no}", "point_letter": None,
-            "exact_citation": exact
+            "exact_citation": exact,
+            "chunk_type": "article",
+            "parent_id": None,
+            "children": list(article_clause_ids),
+            "cross_references": extract_cross_refs(content),
         }
-        title_line = f"Điều {article_no}. {article_title}".strip() if article_title else f"Điều {article_no}"
         chunks.append({"id": cid, "content": f"{title_line}\n{content}", "metadata": meta})
         stats["article_intro"] += 1
         citations.append(exact)
-        article_intro_buf = ""
-        article_has_any_chunk = True
 
     def flush_clause():
         nonlocal clause_buf
@@ -322,6 +349,8 @@ def chunk_law_document(
             return
         cid = f"{law_id}-D{article_no}-K{clause_no}"
         exact = f"Điều {article_no} khoản {clause_no}"
+        # Siblings: tất cả clause cùng article TRỪ chính nó
+        siblings = [cid2 for cid2 in article_clause_ids if cid2 != cid]
         meta = {
             "law_no": law_no, "law_title": law_title, "law_id": law_id,
             "issued_date": issued_date, "effective_date": effective_date,
@@ -330,13 +359,18 @@ def chunk_law_document(
             "chapter_title": chapter_label, "section": section_label or None,
             "article_no": article_no, "article_title": article_title or None,
             "clause_no": clause_no, "clause_intro": clause_intro_current or None,
-            "point_id": None, "point_letter": point_letter,
-            "exact_citation": exact
+            "point_id": None, "point_letter": None,
+            "exact_citation": exact,
+            "chunk_type": "clause",
+            "parent_id": f"{law_id}-D{article_no}",
+            "children": list(clause_point_ids),
+            "siblings": siblings,
+            "cross_references": extract_cross_refs(content),
         }
-        art_hdr = build_article_header(article_no, article_title)
-        chunks.append({"id": cid, "content": f"{art_hdr} Khoản {clause_no}. {content}", "metadata": meta})
+        chunks.append({"id": cid, "content": content, "metadata": meta})
         stats["clauses"] += 1
         citations.append(exact)
+        article_clause_ids.append(cid)
 
     def flush_point():
         nonlocal point_buf
@@ -347,6 +381,8 @@ def chunk_law_document(
         cid = f"{law_id}-D{article_no}-K{clause_no}-{letter}"
         exact = f"Điều {article_no} khoản {clause_no} điểm {letter}."
         point_id = f"dieu_{article_no}_khoan_{clause_no}_diem_{letter}"
+        # Siblings: tất cả point cùng clause TRỪ chính nó
+        siblings = [cid2 for cid2 in clause_point_ids if cid2 != cid]
         meta = {
             "law_no": law_no, "law_title": law_title, "law_id": law_id,
             "issued_date": issued_date, "effective_date": effective_date,
@@ -356,38 +392,47 @@ def chunk_law_document(
             "article_no": article_no, "article_title": article_title or None,
             "clause_no": clause_no, "clause_intro": clause_intro_current or None,
             "point_id": point_id, "point_letter": letter,
-            "exact_citation": exact
+            "exact_citation": exact,
+            "chunk_type": "point",
+            "parent_id": f"{law_id}-D{article_no}-K{clause_no}",
+            "children": [],
+            "siblings": siblings,
+            "cross_references": extract_cross_refs(content),
         }
-        art_hdr = build_article_header(article_no, article_title)
         if clause_intro_current:
             intro = clause_intro_current.rstrip().rstrip(':')
-            full_content = f"{art_hdr} Khoản {clause_no}. {intro}, điểm {letter}.\n{content}"
+            full_content = f"{intro}, điểm {letter}. {content}"
         else:
-            full_content = f"{art_hdr} Khoản {clause_no}, điểm {letter}. {content}"
+            full_content = content
         chunks.append({"id": cid, "content": full_content, "metadata": meta})
         stats["points"] += 1
         citations.append(exact)
+        clause_point_ids.append(cid)
 
     def close_clause():
         nonlocal clause_no, clause_buf, in_points, point_letter, point_buf
-        nonlocal article_has_any_chunk, clause_intro_current
+        nonlocal clause_intro_current, clause_point_ids
         if clause_no is None:
             return
         if in_points and point_letter:
             flush_point()
         elif clause_buf.strip():
             flush_clause()
-        article_has_any_chunk = True
         clause_no, clause_buf, in_points = None, "", False
         point_letter, point_buf = None, ""
         clause_intro_current = None
+        clause_point_ids = []
 
     def close_article_if_needed():
-        nonlocal article_intro_buf, article_has_any_chunk
-        if not article_has_any_chunk and article_intro_buf.strip():
+        nonlocal article_intro_buf, article_intro_line_count
+        # Chỉ flush article intro khi KHÔNG có clause nào (Điều không có khoản)
+        if article_clause_ids:
+            # Có clause → không tạo article intro riêng, article tự có children list
+            pass
+        elif article_intro_buf.strip():
             flush_article_intro()
         article_intro_buf = ""
-        article_has_any_chunk = False
+        article_intro_line_count = 0
 
     if verbose:
         print(f"   📊 Processing {len(lines):,} lines...")
@@ -415,6 +460,9 @@ def chunk_law_document(
                     in_points, point_letter, point_buf = False, None, ""
                     clause_intro_current = None
                     article_clause_intro_current = None
+                    article_clause_ids = []
+                    clause_point_ids = []
+                    article_intro_buf = ""
                     continue
             continue
 
@@ -462,8 +510,10 @@ def chunk_law_document(
             article_intro_buf = ""
             expecting_article_title = False
             article_clause_intro_current = None
-            article_has_any_chunk = False
             section_label = None
+            article_clause_ids = []
+            clause_point_ids = []
+            article_intro_buf = ""
 
             chapter_str = m_ch.group(1).strip()
             ch_num = chapter_to_int(chapter_str) or 0
@@ -524,6 +574,9 @@ def chunk_law_document(
             in_points, point_letter, point_buf = False, None, ""
             clause_intro_current = None
             article_clause_intro_current = None
+            article_clause_ids = []
+            clause_point_ids = []
+            article_intro_buf = ""
             continue
 
         if article_no is None:
@@ -536,7 +589,6 @@ def chunk_law_document(
                 article_intro_buf = ""
             elif article_intro_buf.strip():
                 flush_article_intro()
-                article_has_any_chunk = True
             close_clause()
             clause_no = int(m_k.group(1))
             clause_buf = (m_k.group(2) or "").strip()

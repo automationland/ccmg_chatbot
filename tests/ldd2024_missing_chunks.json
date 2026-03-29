@@ -1,0 +1,164 @@
+{
+  "summary": {
+    "file_entries": 2622,
+    "unique_chunk_ids_in_file": 2605,
+    "qdrant_chunk_count": 2605,
+    "duplicate_count_in_file": 17,
+    "missing_count": 0,
+    "extra_count": 0,
+    "in_sync": true
+  },
+  "duplicates_in_file": [
+    {
+      "chunk_id": "LDD2024-D243-K2-a",
+      "copies": 2,
+      "line_indices": [
+        2491,
+        2493
+      ],
+      "article_no": 243,
+      "exact_citation": "Điều 243 khoản 2 điểm a.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 243. Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15. Sửa đổi, bổ sung một số khoản của Điều 25 như sau, điểm a. Sửa đổi đoạn mở đầu khoản 4 như sau:\n“4. Quy hoạch sử dụn"
+    },
+    {
+      "chunk_id": "LDD2024-D243-K2-b",
+      "copies": 2,
+      "line_indices": [
+        2492,
+        2494
+      ],
+      "article_no": 243,
+      "exact_citation": "Điều 243 khoản 2 điểm b.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 243. Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15. Khoản 2, điểm b. Bổ sung khoản 4a vào sau khoản 4 như sau:\n“4a. Quy hoạch sử dụng đất quốc phòng, quy hoạch sử dụng "
+    },
+    {
+      "chunk_id": "LDD2024-D243-K2-c",
+      "copies": 2,
+      "line_indices": [
+        2495,
+        2497
+      ],
+      "article_no": 243,
+      "exact_citation": "Điều 243 khoản 2 điểm c.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 243. Sửa đổi, bổ sung một số điều của Luật Quy hoạch số 21/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 15/2023/QH15, Luật số 16/2023/QH15 và Luật số 28/2023/QH15. Khoản 2, điểm c. Phân kỳ quy hoạch sử dụng đất quốc phòng, đất an ninh cho từng kỳ kế hoạch 05 năm;"
+    },
+    {
+      "chunk_id": "LDD2024-D245-K1",
+      "copies": 2,
+      "line_indices": [
+        2503,
+        2508
+      ],
+      "article_no": 245,
+      "exact_citation": "Điều 245 khoản 1",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 245. Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15. Sửa đổi, bổ sung điểm h khoản 3 Điều 19 như sau:\n“h) Thông qua quy hoạch sử dụng đất của "
+    },
+    {
+      "chunk_id": "LDD2024-D245-K2",
+      "copies": 2,
+      "line_indices": [
+        2504,
+        2509
+      ],
+      "article_no": 245,
+      "exact_citation": "Điều 245 khoản 2",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 245. Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15. Sửa đổi, bổ sung điểm a khoản 2 Điều 26 như sau:\n“a) Thông qua kế hoạch phát triển kinh t"
+    },
+    {
+      "chunk_id": "LDD2024-D245-K3",
+      "copies": 2,
+      "line_indices": [
+        2505,
+        2510
+      ],
+      "article_no": 245,
+      "exact_citation": "Điều 245 khoản 3",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 245. Sửa đổi, bổ sung một số điều của Luật Tổ chức chính quyền địa phương số 77/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 21/2017/QH14, Luật số 47/2019/QH14 và Nghị quyết số 96/2023/QH15. Sửa đổi, bổ sung khoản 2 Điều 40 như sau:\n“2. Thông qua kế hoạch sử dụng đất của thành ph"
+    },
+    {
+      "chunk_id": "LDD2024-D248-K2",
+      "copies": 2,
+      "line_indices": [
+        2515,
+        2516
+      ],
+      "article_no": 248,
+      "exact_citation": "Điều 248 khoản 2",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 248. Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15. Không chuyển mục đích sử dụng rừng tự nhiên sang mục đích khác, trừ các dự án sau đây: dự án quan trọng quốc gia; dự án phục vụ quốc phòng, an ninh; dự án cấp th"
+    },
+    {
+      "chunk_id": "LDD2024-D248-K6-a",
+      "copies": 4,
+      "line_indices": [
+        2520,
+        2522,
+        2529,
+        2536
+      ],
+      "article_no": 248,
+      "exact_citation": "Điều 248 khoản 6 điểm a.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 248. Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15. Sửa đổi, bổ sung một số khoản của Điều 23 như sau, điểm a. Sửa đổi, bổ sung điểm a khoản 1 như sau:\n“a) Giao rừng, cho thuê rừng, chuyển mục đích sử dụng rừng sa"
+    },
+    {
+      "chunk_id": "LDD2024-D248-K6-b",
+      "copies": 4,
+      "line_indices": [
+        2521,
+        2523,
+        2530,
+        2537
+      ],
+      "article_no": 248,
+      "exact_citation": "Điều 248 khoản 6 điểm b.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 248. Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15. Khoản 6, điểm b. Sửa đổi, bổ sung khoản 2 như sau:\n“2. Thẩm quyền của Ủy ban nhân dân cấp huyện được quy định như sau:"
+    },
+    {
+      "chunk_id": "LDD2024-D248-K6-c",
+      "copies": 3,
+      "line_indices": [
+        2524,
+        2531,
+        2538
+      ],
+      "article_no": 248,
+      "exact_citation": "Điều 248 khoản 6 điểm c.",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 248. Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15. Khoản 6, điểm c. Thu hồi rừng đối với trường hợp thu hồi đất có rừng thuộc thẩm quyền của Ủy ban nhân cấp huyện theo quy định của Luật Đất đai.”."
+    },
+    {
+      "chunk_id": "LDD2024-D248-K6",
+      "copies": 3,
+      "line_indices": [
+        2525,
+        2532,
+        2539
+      ],
+      "article_no": 248,
+      "exact_citation": "Điều 248 khoản 6",
+      "article_title": "Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15",
+      "contents_differ": true,
+      "content_preview": "Điều 248. Sửa đổi, bổ sung một số điều của Luật Lâm nghiệp số 16/2017/QH14 đã được sửa đổi, bổ sung một số điều theo Luật số 16/2023/QH15. \nSửa đổi, bổ sung điểm a khoản 1 như sau:\n“a) Giao rừng, cho thuê rừng, chuyển mục đích sử dụng rừng sang mục đích khác, thu hồi rừng đối với tổ chức, trừ trường"
+    }
+  ],
+  "missing_chunks": [],
+  "extra_in_qdrant": []
+}

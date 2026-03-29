@@ -2,14 +2,30 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 import re
-from typing import Any
+import threading
+import time
+from collections import deque
+from functools import lru_cache
+from typing import Any, Deque
 
 import serpapi
 
 from app.config.settings import get_settings
 from app.core.logger import logger
+
+_SERPAPI_429_PATTERNS = (
+    "429",
+    "Too Many Requests",
+    "rate limit",
+    "quota exceeded",
+    "monthly search limit",
+)
+
+
+def _timestamp_s() -> float:
+    """Return current monotonic time in seconds (float)."""
+    return time.monotonic()
 
 
 _ARABIC_INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
@@ -50,17 +66,74 @@ def _strip_references_section(markdown_text: str) -> str:
 
 
 class WebSearchService:
-    """Wraps SerpAPI client for external AI-mode search context."""
+    """
+    Wraps SerpAPI client for external AI-mode search context.
+
+    Manages a pool of API keys with round-robin dispatch and per-key 429 fallback.
+    Keys that hit rate limits are skipped for the remainder of their cooldown
+    window (30 s), then automatically re-enabled.
+    """
 
     def __init__(self) -> None:
         settings = get_settings()
-        self.api_key = getattr(settings, "serpapi_api_key", "") or ""
-        self.client = serpapi.Client(api_key=self.api_key) if self.api_key else None
+
+        # Build the key pool — serpapi_api_keys list takes priority;
+        # fall back to the legacy single-key field for migration.
+        raw_keys = settings.serpapi_api_keys
+        if not raw_keys and settings.serpapi_api_key:
+            raw_keys = [settings.serpapi_api_key]
+
+        self._pool: Deque[str] = deque(k for k in raw_keys if k)
+        self._lock = threading.Lock()
+        self._cooldown_until: dict[str, float] = {}
+
+        if self._pool:
+            logger.info(f"[web_search] pool initialized with {len(self._pool)} key(s)")
+        else:
+            logger.warning("[web_search] no SerpAPI keys configured")
+
+    # ------------------------------------------------------------------ #
+    # Internal helpers                                                     #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _is_rate_limit(exc: Exception) -> bool:
+        """Return True when exc likely signals a 429 Too-Many-Requests."""
+        msg = str(exc).lower()
+        return any(pat.lower() in msg for pat in _SERPAPI_429_PATTERNS)
+
+    def _get_key(self) -> str | None:
+        """Return the next available key, or None when the pool is exhausted."""
+        now = _timestamp_s()
+
+        with self._lock:
+            # 1. Remove keys still in cooldown.
+            self._pool = deque(
+                k for k in self._pool if self._cooldown_until.get(k, 0) <= now
+            )
+
+            if not self._pool:
+                return None
+
+            # 2. Round-robin: rotate left so the same key isn't retried consecutively.
+            self._pool.rotate(-1)
+            return self._pool[0]
+
+    def _mark_rate_limited(self, key: str) -> None:
+        """Penalise a key for 30 s after a 429 response."""
+        cooldown_until = _timestamp_s() + 30.0
+        with self._lock:
+            self._cooldown_until[key] = cooldown_until
+        logger.warning(f"[web_search] key {key[:8]}… rate-limited until {cooldown_until:.0f}s")
+
+    # ------------------------------------------------------------------ #
+    # Public API                                                           #
+    # ------------------------------------------------------------------ #
 
     @property
     def enabled(self) -> bool:
-        """True when SerpAPI key exists and client is initialized."""
-        return self.client is not None
+        """True when at least one non-cooldown key is available."""
+        return self._get_key() is not None
 
     def _build_reference_map(self, references: Any) -> dict[int, dict[str, str]]:
         """Create index -> reference metadata map from SerpAPI response."""
@@ -203,31 +276,59 @@ class WebSearchService:
         return "\n\n".join(blocks)
 
     def search_context(self, query: str) -> dict[str, Any]:
-        """Run Google AI Mode and return both text blocks and merged markdown."""
+        """
+        Run Google AI Mode using the next available key and return both
+        text blocks and merged markdown.
+
+        On 429 the offending key is cooldowned and the call retried with the
+        next key.  Returns empty result only when all keys are exhausted.
+        """
         if not self.enabled:
-            logger.info("[web_search] skipped: SERPAPI key missing")
+            logger.info("[web_search] skipped: no available keys")
             return {"text_blocks": [], "markdown": "", "references": []}
 
-        try:
-            results: dict[str, Any] = self.client.search(
-                {
-                    "engine": "google_ai_mode",
-                    "q": query,
+        used_keys: list[str] = []
+        while True:
+            key = self._get_key()
+            if not key:
+                # Every key has been rate-limited — wait and retry once.
+                time.sleep(1.0)
+                if self._get_key() is None:
+                    logger.warning("[web_search] all keys are rate-limited")
+                    return {"text_blocks": [], "markdown": "", "references": []}
+                continue
+
+            if key in used_keys:
+                # We've already tried every key once.
+                logger.warning("[web_search] all keys exhausted after one attempt each")
+                return {"text_blocks": [], "markdown": "", "references": []}
+            used_keys.append(key)
+
+            try:
+                client = serpapi.Client(api_key=key)
+                results: dict[str, Any] = client.search(
+                    {
+                        "engine": "google_ai_mode",
+                        "q": query,
+                    }
+                )
+                blocks = self._extract_text_blocks(results)
+                markdown = self._extract_markdown(results, blocks)
+                references = self._extract_references(results)
+
+                logger.info(f"[web_search] got {len(blocks)} text blocks")
+                return {
+                    "text_blocks": blocks,
+                    "markdown": markdown,
+                    "references": references,
                 }
-            )
-            blocks = self._extract_text_blocks(results)
-            markdown = self._extract_markdown(results, blocks)
-            references = self._extract_references(results)
-
-            logger.info(f"[web_search] got {len(blocks)} text blocks")
-            return {
-                "text_blocks": blocks,
-                "markdown": markdown,
-                "references": references,
-            }
-        except Exception as exc:
-            logger.warning(f"[web_search] failed: {exc}")
-            return {"text_blocks": [], "markdown": "", "references": []}
+            except Exception as exc:  # noqa: BLE-001
+                if self._is_rate_limit(exc):
+                    self._mark_rate_limited(key)
+                    logger.warning(f"[web_search] 429 on key {key[:8]}… — trying next key")
+                    continue
+                logger.warning(f"[web_search] non-rate-limit error: {exc}")
+                return {"text_blocks": [], "markdown": "", "references": []}
 
     def search_text_blocks(self, query: str) -> list[str]:
         """
