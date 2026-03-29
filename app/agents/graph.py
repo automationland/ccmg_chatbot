@@ -923,11 +923,10 @@ def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
         """LLM generates the answer using RAG context + SerpAPI web context."""
         query = state["query"]
+        query_type = state.get("query_type", "concept")
         docs = state.get("retrieved_docs", [])
         web_text_blocks = state.get("web_text_blocks", [])
         web_markdown = (state.get("web_markdown") or "").strip()
-        # NOTE: conversation history intentionally NOT passed to LLM.
-        # See docs/HISTORY_IMPLEMENTATION.md to re-enable.
 
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
@@ -945,8 +944,8 @@ def _build_generate(llm: BaseChatModel):
         docs = sorted(docs, key=_doc_sort_key)
 
         logger.info(
-            f"[generate] query='{query[:80]}' | context_docs={len(docs)} "
-            f"| web_blocks={len(web_text_blocks)} | history=DISABLED (token-saving mode)"
+            f"[generate] query_type={query_type} | query='{query[:80]}' | "
+            f"context_docs={len(docs)} | web_blocks={len(web_text_blocks)}"
         )
 
         context_parts = []
@@ -971,16 +970,51 @@ def _build_generate(llm: BaseChatModel):
                 else "(Không có dữ liệu tham khảo web)"
             )
 
-        # ── Prompt (no history) ──────────────────────────────────────────────────
+        # ── Build user prompt — conditionally include MCQ steps ───────────────────
+        if query_type == "mcq":
+            intent_block = (
+                "QUY TRÌNH BẮT BUỘC KHI TRẢ LỜI TRẮC NGHIỆM:\n"
+                "   Bước 1 — Xác định LUẬT CHÍNH XÁC nhất cho từng phương án: "
+                "Đọc tài liệu RAG, tìm điều/khoản/điểm tương ứng với NỘI DUNG CỦA PHƯƠNG ÁN (không phải từ khóa).\n"
+                "   Bước 2 — ƯU TIÊN KHOẢN 1 khi câu hỏi hỏi về thẩm quyền/giải quyết/cấp phép: "
+                "Khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền/ủy kiểm. "
+                "Khi câu hỏi hỏi 'thẩm quyền thuộc về ai/cơ quan nào', đáp án phải ở khoản 1, "
+                "KHÔNG phải khoản 2+. "
+                "Tổ chức đăng ký đất đai thường là cơ quan được ỦY QUYỀN (khoản 2+), không phải thẩm quyền chính.\n"
+                "   Bước 3 — Xác định PHƯƠNG ÁN ĐÚNG: "
+                "Chọn phương án TRÙNG KHỚP nhất với quy định luật. "
+                "Nếu nhiều phương án đều có căn cứ, ưu tiên phương án có điều kiện ÍT HẠN CHẾ NHẤT.\n"
+                "   Bước 4 — LOẠI TRỪ phương án còn lại: "
+                "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
+                "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
+                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n\n"
+            )
+        else:
+            # lookup / concept: keep it clean, no MCQ steps, no self-intro, no closing suggestion
+            intent_block = (
+                "Hướng dẫn trả lời:\n"
+                "   - Câu hỏi này KHÔNG PHẢI trắc nghiệm. KHÔNG dùng định dạng 'Đáp án đúng: X'.\n"
+                "   - KHÔNG giới thiệu bản thân ở đầu câu trả lời.\n"
+                "   - KHÔNG kết thúc bằng câu gợi ý hỏi thêm.\n"
+                "   - Trả lời ĐÚNG TRỌNG TÂM câu hỏi rồi dừng.\n"
+                "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
+                "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
+                "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
+                "khoản 2+ = ủy quyền).\n\n"
+            )
+
         user_content = (
-            "Yêu cầu trả lời (ưu tiên nguồn):\n"
-            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web trong phần trả lời.\n"
+            f"{intent_block}"
+            "Yêu cầu nguồn tham khảo:\n"
+            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web.\n"
             "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn từ cả hai, trích căn cứ pháp lý từ RAG.\n"
             "3) Khi RAG chưa đủ rõ/thiếu chi tiết: được phép nghiêng nhẹ theo web để hoàn thiện diễn giải.\n"
-            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, ưu tiên phần có căn cứ điều-khoản rõ ràng; không khẳng định tuyệt đối nếu còn bất định.\n"
-            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc bất kỳ cách diễn đạt nào cho thấy câu trả lời lấy từ web.\n"
-            "6) Cách diễn đạt bắt buộc: nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản), ví dụ: 'Dựa trên Luật ...'.\n"
-            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI, hoặc nội dung pipeline trong câu trả lời.\n\n"
+            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, "
+            "ưu tiên phần có căn cứ điều-khoản rõ ràng.\n"
+            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc cách diễn đạt nào "
+            "cho thấy câu trả lời lấy từ web.\n"
+            "6) Nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản).\n"
+            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
