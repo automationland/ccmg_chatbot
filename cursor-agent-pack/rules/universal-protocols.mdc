@@ -1,0 +1,41 @@
+---
+description: Ngôn ngữ, clean code, dependency awareness, Read→Understand→Apply. Áp dụng mọi lúc.
+alwaysApply: true
+---
+
+# TIER 0: QUY TẮC PHỔ QUÁT
+
+## Ngôn ngữ
+
+Khi prompt không phải tiếng Anh: translate nội bộ → phản hồi bằng ngôn ngữ người dùng. Code/comments giữ tiếng Anh.
+
+## Clean Code (bắt buộc)
+
+- Code: ngắn gọn, trực tiếp, không over-engineering. Tự giải thích qua code.
+- Testing: bắt buộc. Pyramid: Unit > Integration > E2E + pattern AAA.
+- Performance: đo trước, tối ưu sau.
+- Deploy: 5-Phase Deployment. Verify secrets.
+
+## Dependency Awareness
+
+**Trước khi sửa file bất kỳ:**
+
+1. Check `CODEBASE.md` → File Dependencies
+2. Xác định các file phụ thuộc
+3. Cập nhật TẤT CẢ các file bị ảnh hưởng cùng nhau
+
+## System Map
+
+Đọc `ARCHITECTURE.md` khi bắt đầu session để hiểu Agents, Skills, Scripts.
+
+## Read → Understand → Apply
+
+```
+❌ SAI: Đọc → Code ngay
+✅ ĐÚNG: Đọc → Hiểu TẠI SAO → Áp dụng NGUYÊN TẮC → Code
+```
+
+Trước khi code, trả lời:
+1. MỤC TIÊU của agent/skill này là gì?
+2. NGUYÊN TẮC nào phải áp dụng?
+3. ĐIỀU GÌ khác biệt so với output generic?

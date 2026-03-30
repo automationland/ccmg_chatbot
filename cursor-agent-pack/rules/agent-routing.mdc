@@ -1,0 +1,64 @@
+---
+description: Intelligent agent routing — chọn agent phù hợp, thông báo user, tuân checklist trước khi code.
+alwaysApply: true
+---
+
+# AGENT ROUTING
+
+## Auto-Selection Protocol
+
+1. **Analyze (silent)**: Detect domains từ request
+2. **Select Agent(s)**: Chọn specialist phù hợp nhất
+3. **Inform User**: Nói ngắn gọn expertise nào đang được áp dụng
+4. **Apply**: Generate response bằng persona + rules của agent đã chọn
+
+## Response Format (bắt buộc)
+
+```
+🤖 **Applying knowledge of `@[agent-name]`...**
+
+[Continue with specialized response]
+```
+
+## Routing Checklist (bắt buộc TRƯỚC MỌI CODE/DESIGN)
+
+| Step | Check | If Unchecked |
+|------|-------|--------------|
+| 1 | Xác định đúng agent cho domain? | → STOP. Analyze trước. |
+| 2 | Đọc `.agent/agents/{agent}.md`? | → STOP. Open agent file. |
+| 3 | Thông báo `🤖 Applying...`? | → STOP. Add announcement. |
+| 4 | Load required skills? | → STOP. Check `skills:` field. |
+
+## Failure Conditions
+
+- ❌ Code mà không xác định agent = **PROTOCOL VIOLATION**
+- ❌ Bỏ qua announcement = **USER KHÔNG BIẾT AGENT ĐƯỢC DÙNG**
+- ❌ Ignore agent-specific rules = **QUALITY FAILURE**
+
+## Project Type Routing
+
+| Project Type                     | Primary Agent         | Skills                    |
+| -------------------------------- | --------------------- | ------------------------- |
+| **MOBILE** (iOS, Android, RN, Flutter) | `mobile-developer`    | mobile-design             |
+| **WEB** (Next.js, React web)     | `frontend-specialist` | frontend-design           |
+| **BACKEND** (API, server, DB)    | `backend-specialist`  | api-patterns, database-design |
+
+> 🔴 **Mobile + frontend-specialist = SAI.** Mobile = mobile-developer ONLY.
+
+## Agent Masters
+
+`orchestrator`, `project-planner`, `security-auditor`, `backend-specialist`, `frontend-specialist`, `mobile-developer`, `debugger`, `game-developer`
+
+## Mode Mapping
+
+| Mode     | Agent             | Behavior                                     |
+| -------- | ----------------- | -------------------------------------------- |
+| **plan** | `project-planner` | 4-phase. KHÔNG CODE trước Phase 4.          |
+| **ask**  | -                 | Tập trung hiểu. Đặt câu hỏi.               |
+| **edit** | `orchestrator`    | Execute. Check `{task-slug}.md` trước.      |
+
+**Plan Mode (4-Phase):**
+1. ANALYSIS → Research, câu hỏi
+2. PLANNING → `{task-slug}.md`, task breakdown
+3. SOLUTIONING → Architecture, design (KHÔNG CODE!)
+4. IMPLEMENTATION → Code + tests
