@@ -1,17 +1,42 @@
 """Application configuration settings."""
 from functools import lru_cache
-from typing import List, Optional
+from typing import Any, List, Optional, Union
 
+import pydantic
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings.sources import DotEnvSettingsSource
+
+
+def _split_comma(val: Union[str, List[str]]) -> List[str]:
+    """Parse a comma-separated string or a JSON array into a list of strings."""
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            import json
+            return json.loads(stripped)
+        return [k.strip() for k in stripped.split(",") if k.strip()]
+    return val
+
+
+class CommaListDotEnvSettingsSource(DotEnvSettingsSource):
+    """DotEnv source that handles comma-separated list fields without json.loads."""
+
+    def decode_complex_value(self, field_name: str, field: Any, value: Any) -> Any:
+        if isinstance(value, str) and not value.startswith("["):
+            # Don't json.loads comma-separated strings; let the field_validator handle it.
+            return value
+        return super().decode_complex_value(field_name, field, value)
 
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
-    # LLM Provider — đổi giá trị này để swap toàn bộ LLM:
-    #   "gemini"  → Google Gemini (mặc định)
-    #   "openai"  → OpenAI ChatGPT
-    #   "ollama"  → Ollama local model
+    # LLM Provider
     llm_provider: str = "gemini"
 
     # API Keys
@@ -24,10 +49,8 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-2.5-flash"
 
     # Qdrant Configuration
-    # Tên biến pydantic phải khớp với key trong file .env (không biệt hoa thường)
     qdrant_url: Optional[str] = None
     qdrant_api_key: Optional[str] = None
-
     QDRANT_COLLECTION: str = "ccmg"
 
     # MongoDB Configuration
@@ -44,14 +67,13 @@ class Settings(BaseSettings):
     port: int = 8000
     root_path: str = ""
 
-    # CORS — dùng ["*"] cho local dev; đặt origin cụ thể khi production
+    # CORS
     allowed_origins: List[str] = ["*"]
 
     # Model Settings
     embedding_model: str = "minhquan6203/paraphrase-vietnamese-law"
     embedding_device: str = "cpu"
     embedding_batch_size: int = 16
-    # Hybrid retrieval settings (dense + sparse BM25 + ColBERT)
     enable_dense_vector: bool = True
     enable_sparse_vector: bool = True
     enable_colbert_vector: bool = True
@@ -61,15 +83,10 @@ class Settings(BaseSettings):
     sparse_model: str = "Qdrant/bm25"
     colbert_model: str = "colbert-ir/colbertv2.0"
 
-    # Multi-stage hybrid pipeline:
-    # Stage 1 - parallel dense + sparse retrieval candidates
+    # Multi-stage hybrid pipeline
     hybrid_dense_candidates: int = 20
     hybrid_sparse_candidates: int = 20
-    # Stage 2 - RRF fusion result (input to ColBERT reranker)
     hybrid_rrf_candidates: int = 15
-    # Stage 3 - ColBERT reranks → final top_k (uses settings.top_k)
-
-    # (Deprecated) Legacy multiplier — no longer used by multi-stage pipeline
     hybrid_prefetch_limit_multiplier: int = 3
     top_k: int = 5
     max_tokens: int = 1000
@@ -81,15 +98,43 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
-    
     LAW_CHUNK_NAMESPACE: str = "12345678-1234-5678-1234-567812345678"
 
-    # Tự động đọc file .env ở thư mục gốc và map vào các fields ở trên
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
     )
+
+    @staticmethod
+    def settings_customise_sources(
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        """Replace default dotenv source with comma-list-aware source."""
+        return (
+            init_settings,
+            env_settings,
+            CommaListDotEnvSettingsSource(
+                settings_cls,
+                env_file=dotenv_settings.env_file,
+                env_file_encoding=dotenv_settings.env_file_encoding,
+            ),
+            file_secret_settings,
+        )
+
+    @field_validator("serpapi_api_keys", mode="before")
+    @classmethod
+    def _parse_serpapi_api_keys(cls, v):
+        return _split_comma(v)
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def _parse_allowed_origins(cls, v):
+        return _split_comma(v)
 
 
 @lru_cache()
