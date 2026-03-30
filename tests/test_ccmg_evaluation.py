@@ -9,8 +9,8 @@ CCMG Chatbot Evaluation — Full Evaluation Runner (v2)
   - Trích dẫn luật chatbot: trích từ answer text + all top_k sources
   - Top K sources: toàn bộ top_k sources từ API
 
-Output columns:
-  STT | Câu hỏi | Đáp án Excel | Đáp án Chatbot | Trích dẫn Excel | Câu trả lời chi tiết | Trích dẫn Chatbot
+Output columns (sheet Chi tiết):
+  STT | Sheet | Loại | Câu hỏi | Phương án A–E | Đáp án Excel | Đáp án Chatbot | … | Trích dẫn | Top K | Lỗi
 
 Output:
   - ccmg_eval_results_<ts>.xlsx   Sheet "Tổng quan" + "Chi tiết"
@@ -45,7 +45,7 @@ from tqdm import tqdm
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
-EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "Đánh giá và Tổng hợp tất cả câu hỏi bổ sung 15_03_2026.xlsx"
+EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "(CTS) Đánh giá và tổng hợp tất cả câu hỏi bổ sung ngày 15.3.2026.xlsx"
 API_BASE   = "http://localhost:8000"
 OUTPUT_DIR = Path(__file__).parent.parent / "data" / "eval_results"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -68,15 +68,15 @@ def extract_answer_letter(text: str) -> str:
     """
     Extract A/B/C/D/E/ĐÚNG/SAI from a string.
 
+    Chatbot thường trả **Đáp án đúng: [D]** — phải bắt chữ trong ngoặc vuông / bold,
+    không quét heuristic 100 ký tự (sẽ nhầm "c" từ "điểm c", "**B:**", v.v.).
+
     Handles these formats:
-      - "B"          → B  (plain single letter)
-      - "Đúng"       → ĐÚNG
-      - "Sai"        → SAI
-      - "A. Đúng"    → A
-      - "Đáp án: **B**" → B
-      - "Đáp án đúng: A" → A
+      - "B" / "d"       → B / D
+      - "Đúng" / "Sai" → ĐÚNG / SAI
+      - "**Đáp án đúng: [A]**" → A
+      - "Đáp án đúng: **D**" → D
       - "đáp án đúng là c" → C
-      - "→ C"        → C
     Returns empty string if nothing found.
     """
     if not text:
@@ -84,53 +84,105 @@ def extract_answer_letter(text: str) -> str:
 
     t = normalize(text)
 
-    # Exact single letter A-E
+    # Exact single letter A-E (ground truth Excel)
     if t in ("a", "b", "c", "d", "e"):
         return t.upper()
 
     # Boolean Đúng/Sai
-    if t in ("đúng", "sai", "dung", "sai"):
+    if t in ("đúng", "sai", "dung"):
         return t.upper()
-    if t in ("đ", "s", "d"):
+    if t in ("đ", "s", "d") and len(t) <= 2:
         return t.upper()
 
-    # Pattern: "đáp án đúng: **X**"  or  "Đáp án: **B**"
-    m = re.search(r"đáp\s*án\s*(đúng\s*)?[:\s]+[*_]*([a-e])[*_]*", t)
-    if m:
-        return m.group(2).upper()
-
-    # Pattern: "đáp án đúng là X"  or  "đáp án là X"
-    m = re.search(r"đáp\s*án\s*(đúng\s*)?là[:\s]*([a-e])", t)
-    if m:
-        return m.group(2).upper()
-
-    # Pattern: "correct answer is X"
-    m = re.search(r"correct\s*answer\s*(is\s*)?[:\s]*([a-e])", t)
-    if m:
-        return m.group(2).upper()
-
-    # Pattern: standalone letter after arrow or equals
-    m = re.search(r"(?:→|=>|=)\s*([a-e])", t)
+    # Ưu tiên cao: đáp án đúng + ngoặc vuông (markdown)
+    m = re.search(
+        r"đáp\s*án\s*đúng\s*[:\.]?\s*(?:\*{1,2}\s*)?\[([a-e])\](?:\s*\*{1,2})?",
+        t,
+    )
     if m:
         return m.group(1).upper()
 
-    # Pattern: letter at start after "đúng" or "sai"
-    m = re.search(r"(?:đúng|sai)\s*[:\s]*([a-e])", t)
+    # Đáp án đúng: **d** hoặc đáp án đúng: d
+    m = re.search(
+        r"đáp\s*án\s*đúng\s*[:\.]?\s*(?:\*{1,2}\s*)?([a-e])(?:\s*\*{1,2})?"
+        r"(?=\s|$|\n|\.|,|;|\)|\*|[^\w])",
+        t,
+    )
     if m:
         return m.group(1).upper()
 
-    # Pattern: "X." at the beginning (option marker like "A. Đúng")
-    m = re.search(r"^([a-e])\.\s*\w+", t)
+    head = t[:1200]
+    m = re.search(
+        r"(?:^|\n)\s*đáp\s*án\s*đúng\s*[:\.]?\s*(?:\*{1,2}\s*)?\[([a-e])\]",
+        head,
+    )
     if m:
         return m.group(1).upper()
 
-    # Pattern: A/B/C/D/E letter appearing in first 100 chars
-    segment = t[:100]
-    for letter in ("e", "d", "c", "b", "a"):
-        if re.search(rf"(?:^|[^a-z]){letter}(?:[.\):\s,;]|$)", segment):
-            return letter.upper()
+    # "Đáp án đúng là: D" / "**Đáp án đúng là: [D]**" — PHẢI trước mẫu "đáp án:" lỏng
+    # (chatbot hay ghi "**Đáp án:** C" khi phân tích từng phương án → tránh bắt nhầm C)
+    m = re.search(r"đáp\s*án\s*đúng\s+là[:\s\uFF1A]*(?:\*{1,2}\s*)?\[?([a-e])\]?", t)
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"đáp\s*án\s*(đúng\s*)?là[:\s\uFF1A]*(?:\*{1,2}\s*)?\[?([a-e])\]?", t)
+    if m:
+        return m.group(2).upper()
+
+    # "Đáp án: B" chỉ khi KHÔNG phải tiền tố của "đáp án đúng" (đã xử lý ở trên)
+    m = re.search(
+        r"(?:^|\n)\s*đáp\s*án\s*:\s*(?:\*{1,2}\s*)?\[?([a-e])\]?(?:\s*\*{1,2})?(?=\s|$|\n|\.)",
+        head,
+    )
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"correct\s*answer\s*(is\s*)?[:\s]*(?:\[)?([a-e])(?:\])?", t)
+    if m:
+        return m.group(2).upper()
+
+    m = re.search(r"(?:^|\n)\s*(?:→|=>|=)\s*([a-e])(?:\s|$|\n|\.)", head)
+    if m:
+        return m.group(1).upper()
+
+    m = re.search(r"(?:^|\n)\s*(?:đúng|sai)\s*[:\s]*([a-e])(?:\s|$|\n|\.)", head)
+    if m:
+        return m.group(1).upper()
+
+    if len(t) <= 80:
+        m = re.search(r"^([a-e])\.\s*\w+", t)
+        if m:
+            return m.group(1).upper()
+
+    # Last resort: một dòng ngắn (tránh bắt nhầm trong giải thích dài)
+    if len(t) <= 120 and "\n" not in text.strip():
+        segment = t[:100]
+        for letter in ("e", "d", "c", "b", "a"):
+            if re.search(rf"(?:^|[^a-z]){letter}(?:[.\):\s,\;\]]|$)", segment):
+                return letter.upper()
 
     return ""
+
+
+def parse_mcq_options(answer_options: str) -> dict[str, str]:
+    """
+    Tách cột 'Đáp án' Excel thành nội dung từng phương án A–E.
+
+    Mỗi phương án bắt đầu dòng bằng A. / B. / … (hoặc )、:)
+    """
+    if not answer_options or not str(answer_options).strip():
+        return {}
+    raw = str(answer_options).replace("\r\n", "\n").replace("\r", "\n").strip()
+    markers = list(re.finditer(r"(?im)^\s*([a-e])[\.\)、:]\s*", raw))
+    out: dict[str, str] = {}
+    for i, m in enumerate(markers):
+        letter = m.group(1).upper()
+        start = m.end()
+        end = markers[i + 1].start() if i + 1 < len(markers) else len(raw)
+        body = raw[start:end].strip()
+        if body:
+            out[letter] = body
+    return out
 
 
 def extract_verdict(text: str) -> str:
@@ -556,6 +608,7 @@ async def run_evaluation(
             opts_norm   = normalize(answer_opts)
             is_tf = any(kw in opts_norm for kw in ["đúng", "sai", "đúng\n", "sai\n"])
             question_type = "Đúng/Sai" if is_tf else "Trắc nghiệm"
+            opt_map = parse_mcq_options(answer_opts)
 
             results.append({
                 # ── Input data ─────────────────────────────────────────────────
@@ -564,6 +617,11 @@ async def run_evaluation(
                 "sheet_name":        record.get("sheet_name", ""),
                 "question":          record["question"],
                 "answer_options":    answer_opts,
+                "option_a":          opt_map.get("A", ""),
+                "option_b":          opt_map.get("B", ""),
+                "option_c":          opt_map.get("C", ""),
+                "option_d":          opt_map.get("D", ""),
+                "option_e":          opt_map.get("E", ""),
                 "question_type":     question_type,
                 # ── Ground truth ───────────────────────────────────────────────
                 "gt_correct_answer": record["gt_correct_answer"],
@@ -817,8 +875,13 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("Sheet",                       20),
         ("Loại",                       10),
         ("Câu hỏi",                    50),
-        ("Đáp án Excel",               16),
-        ("Đáp án\nChatbot",           14),
+        ("Phương án\nA",               40),
+        ("Phương án\nB",               40),
+        ("Phương án\nC",               40),
+        ("Phương án\nD",               40),
+        ("Phương án\nE",               32),
+        ("Đáp án Excel",               12),
+        ("Đáp án\nChatbot",           12),
         ("Kết quả",                    28),
         ("Điểm Lý do",                 10),
         ("Đánh giá\nLý do",           18),
@@ -832,12 +895,15 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("Lỗi",                       20),
     ]
 
-    HDR_BG = [
-        "2E5090", "2E5090", "2E5090", "2E5090",
-        "375623", "375623", "7B2C2C", "375623",
-        "375623", "1F3864", "5B2C6F", "1F3864",
-        "1F3864", "1F3864", "1F3864", "4A235A", "C00000",
-    ]
+    HDR_BG = (
+        ["2E5090", "2E5090", "2E5090", "2E5090"]
+        + ["1F497D"] * 5
+        + [
+            "375623", "375623", "7B2C2C", "375623",
+            "375623", "1F3864", "5B2C6F", "1F3864",
+            "1F3864", "1F3864", "1F3864", "4A235A", "C00000",
+        ]
+    )
 
     for i, (_, width) in enumerate(COLS):
         ws2.column_dimensions[get_column_letter(i + 1)].width = width
@@ -868,26 +934,31 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         _dat(ws2, excel_row, 2,  r.get("sheet_name", ""),             bg=row_bg)
         _dat(ws2, excel_row, 3,  r.get("question_type", ""),          bg=row_bg)
         _dat(ws2, excel_row, 4,  r.get("question", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 5,  r.get("gt_correct_answer", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 6,  r.get("cb_letter", ""),              bg=row_bg)
-        c7 = _dat(ws2, excel_row, 7, r.get("answer_verdict", ""),     bg=row_bg, color=ver_col)
-        c7.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
-        _dat(ws2, excel_row, 8,  r.get("reasoning_score", ""),       bg=row_bg)
-        _dat(ws2, excel_row, 9,  r.get("reasoning_verdict", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 10, r.get("gt_reasoning", ""),          bg=row_bg)
-        _dat(ws2, excel_row, 11, r.get("chatbot_answer", ""),        bg=row_bg)
-        _dat(ws2, excel_row, 12, r.get("gt_citations", ""),          bg=row_bg)
-        _dat(ws2, excel_row, 13, r.get("cb_citations_all", ""),      bg=row_bg)
-        _dat(ws2, excel_row, 14, r.get("cb_citations_text", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 15, r.get("cb_citations_sources", ""),  bg=row_bg)
+        _dat(ws2, excel_row, 5,  r.get("option_a", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 6,  r.get("option_b", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 7,  r.get("option_c", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 8,  r.get("option_d", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 9,  r.get("option_e", ""),               bg=row_bg)
+        _dat(ws2, excel_row, 10, r.get("gt_correct_answer", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 11, r.get("cb_letter", ""),              bg=row_bg)
+        c12 = _dat(ws2, excel_row, 12, r.get("answer_verdict", ""),   bg=row_bg, color=ver_col)
+        c12.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
+        _dat(ws2, excel_row, 13, r.get("reasoning_score", ""),       bg=row_bg)
+        _dat(ws2, excel_row, 14, r.get("reasoning_verdict", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 15, r.get("gt_reasoning", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 16, r.get("chatbot_answer", ""),        bg=row_bg)
+        _dat(ws2, excel_row, 17, r.get("gt_citations", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 18, r.get("cb_citations_all", ""),      bg=row_bg)
+        _dat(ws2, excel_row, 19, r.get("cb_citations_text", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 20, r.get("cb_citations_sources", ""),  bg=row_bg)
 
         # Format top_k sources as compact string
         top_src_str = ""
         for src in r.get("top_sources", []):
             top_src_str += _truncate_source(src) + "\n\n"
-        _dat(ws2, excel_row, 16, top_src_str.strip(), bg=row_bg)
+        _dat(ws2, excel_row, 21, top_src_str.strip(), bg=row_bg)
 
-        _dat(ws2, excel_row, 17, r.get("error", ""), bg="FFCCCC" if is_error else row_bg)
+        _dat(ws2, excel_row, 22, r.get("error", ""), bg="FFCCCC" if is_error else row_bg)
 
     ws2.freeze_panes = "A2"
 
@@ -981,6 +1052,58 @@ async def main():
     save_json(results, summary, json_path)
     save_xlsx(results, summary, xlsx_path)
     print("\nHoàn tất!")
+
+
+# ─── Unit tests (pytest) ───────────────────────────────────────────────────────
+
+
+def test_extract_answer_letter_bracket_not_confused_by_diem_c() -> None:
+    """Bắt [D] ở dòng đáp án, không bắt 'c' từ 'điểm c' trong giải thích."""
+    body = (
+        "**Đáp án đúng: [D]**\n\n"
+        "**Căn cứ:** điểm a, b, c khoản 1 Điều 33.\n"
+        "**Giải thích:** phương án D gồm đủ A, B, C.\n"
+    )
+    assert extract_answer_letter(body) == "D"
+
+
+def test_extract_answer_letter_bracket_a() -> None:
+    assert extract_answer_letter("**Đáp án đúng: [A]**\n**Căn cứ pháp lý:** ...") == "A"
+
+
+def test_extract_answer_letter_plain_colon_d() -> None:
+    assert extract_answer_letter("Đáp án đúng: D\n") == "D"
+
+
+def test_extract_answer_letter_dap_an_header_then_dung_la() -> None:
+    """STT 68-style: tiêu đề 'Đáp án:' + chữ C trong phân tích, kết luận 'Đáp án đúng là: D'."""
+    body = (
+        "**Đáp án:** C có vẻ đúng nhưng...\n"
+        "Phân tích điểm c khoản 3...\n"
+        "**Đáp án đúng là: D**\n"
+    )
+    assert extract_answer_letter(body) == "D"
+
+
+def test_extract_answer_letter_excel_ground_truth() -> None:
+    assert extract_answer_letter("  C  ") == "C"
+    assert extract_answer_letter("d") == "D"
+
+
+def test_parse_mcq_options_four_lines() -> None:
+    s = "A. Một dòng\nB. Hai\nC. Ba\nD. Bốn"
+    m = parse_mcq_options(s)
+    assert m["A"] == "Một dòng"
+    assert m["B"] == "Hai"
+    assert m["C"] == "Ba"
+    assert m["D"] == "Bốn"
+
+
+def test_parse_mcq_options_multiline_option() -> None:
+    s = "A. Dòng 1\ntiếp A\nB. Chỉ B"
+    m = parse_mcq_options(s)
+    assert "tiếp A" in m["A"]
+    assert m["B"] == "Chỉ B"
 
 
 if __name__ == "__main__":
