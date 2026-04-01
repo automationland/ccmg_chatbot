@@ -5,7 +5,7 @@ from typing import Any, List, Optional, Union
 import pydantic
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic_settings.sources import DotEnvSettingsSource
+from pydantic_settings.sources import DotEnvSettingsSource, EnvSettingsSource
 
 
 def _split_comma(val: Union[str, List[str]]) -> List[str]:
@@ -25,6 +25,16 @@ def _split_comma(val: Union[str, List[str]]) -> List[str]:
 
 class CommaListDotEnvSettingsSource(DotEnvSettingsSource):
     """DotEnv source that handles comma-separated list fields without json.loads."""
+
+    def decode_complex_value(self, field_name: str, field: Any, value: Any) -> Any:
+        if isinstance(value, str) and not value.startswith("["):
+            # Don't json.loads comma-separated strings; let the field_validator handle it.
+            return value
+        return super().decode_complex_value(field_name, field, value)
+
+
+class CommaListEnvSettingsSource(EnvSettingsSource):
+    """Env source that handles comma-separated list fields without json.loads."""
 
     def decode_complex_value(self, field_name: str, field: Any, value: Any) -> Any:
         if isinstance(value, str) and not value.startswith("["):
@@ -114,10 +124,12 @@ class Settings(BaseSettings):
         dotenv_settings,
         file_secret_settings,
     ):
-        """Replace default dotenv source with comma-list-aware source."""
+        """Replace default env and dotenv sources with comma-list-aware sources."""
         return (
             init_settings,
-            env_settings,
+            CommaListEnvSettingsSource(
+                settings_cls,
+            ),
             CommaListDotEnvSettingsSource(
                 settings_cls,
                 env_file=dotenv_settings.env_file,

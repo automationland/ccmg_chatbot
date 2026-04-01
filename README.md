@@ -66,6 +66,92 @@ ccmg_chatbot/
 4. Agent tổng hợp cơ sở kiến thức, giải thích dễ hiểu, giúp học viên củng cố kiến thức trước các câu hỏi khó.
 5. Lịch sử hội thoại được tự động lưu vào MongoDB cho phiên học tương lai.
 
+```mermaid
+flowchart TD
+    %% ===== USER =====
+    USER([User])
+
+    %% ===== ENTRY =====
+    ROUTER["POST /chat"]
+    AGENT["LegalAgent"]
+
+    %% ===== PIPELINE =====
+    subgraph PIPELINE["Query Processing Pipeline"]
+        direction TB
+
+        A["Preprocess Query"]
+
+        %% INTENT
+        subgraph INTENT["Intent Detection"]
+            B1["Regex Rules"]
+            B2["LLM Fallback"]
+            B1 -->|Matched| B_OUT["Intent"]
+            B1 -->|No match| B2 --> B_OUT
+        end
+
+        %% MAIN
+        C["Retrieve Context"]
+        D["Relevance Check"]
+        E["Query Reformulation"]
+        F["Generate Answer"]
+
+        G["Greeting"]
+        H["General Chat"]
+
+        I["Finalize"]
+
+        %% Flow
+        A --> B1
+
+        B_OUT -->|Legal Query| C
+        B_OUT -->|Greeting| G
+        B_OUT -->|General| H
+
+        C --> D
+        D -->|Good| F
+        D -->|Bad| E
+        E --> C
+
+        %% FIXED PART
+        F --> I
+
+        G --> I
+        H --> I
+    end
+
+    %% ===== SERVICES =====
+    subgraph SERVICES["Core Services"]
+        RAG["RAG Service"]
+        SEARCH["Vector Search"]
+        WEB["Web Search"]
+        LLM["LLM"]
+        HISTORY["Chat History"]
+    end
+
+    %% ===== STORAGE =====
+    subgraph STORAGE["Data Layer"]
+        VECTOR_DB["Vector DB"]
+        DB["Database"]
+    end
+
+    %% ===== MAIN FLOW =====
+    USER --> ROUTER --> AGENT --> PIPELINE
+    PIPELINE --> AGENT --> RESPONSE["Response"]
+    RESPONSE --> USER
+
+    %% ===== SERVICE CALLS (dashed) =====
+    C -.-> RAG
+    RAG -.-> SEARCH -.-> VECTOR_DB
+    RAG -.-> WEB
+
+    %% QUAN TRỌNG: LLM chỉ là dependency
+    F -.-> LLM
+    B2 -.-> LLM
+
+    %% HISTORY
+    AGENT -.-> HISTORY -.-> DB
+```
+
 **Luồng nạp tài liệu (Ingest tài liệu giảng dạy/luật BĐS):**
 
 1. Quản trị viên upload tài liệu/luật qua chức năng `/data/chunk-law` hoặc `/data/ingest-law`.
