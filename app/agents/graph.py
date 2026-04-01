@@ -1000,7 +1000,9 @@ def _build_generate(llm: BaseChatModel):
                 "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
                 "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
                 "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
-                "khoản 2+ = ủy quyền).\n\n"
+                "khoản 2+ = ủy quyền).\n"
+                "   - Khi trả lời lookup/concept: trích luật xong → XUỐNG DÒNG → rồi mới viết "
+                "diễn giải. KHÔNG ghép diễn giải ngay sau dấu chấm cuối câu luật trên cùng dòng.\n\n"
             )
 
         user_content = (
