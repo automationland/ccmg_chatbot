@@ -458,7 +458,15 @@ def _build_classify_query(llm: BaseChatModel):
             return {"query_type": "greeting", "search_params": {}}
 
         # ── Tầng 1: Regex — mcq ──────────────────────────────────────────
-        if re.search(r'(?:[Cc]âu)\s*\d+', query) or re.search(r'[A-D]\.\s', query):
+        # Match patterns: "Câu N", "A. / B. / ..." (with or without space), "định nghĩa ... A..."
+        mcq_pattern = (
+            r'(?:^|[^a-zA-Zàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹđ])'
+            r'[A-D][.\)]\s*(?:\S)'   # A. hoặc A) followed by non-space then space-start
+            r'|(?:[A-D][.\)]\s)'       # A. anywhere with space after dot
+            r'|(?:định\s*nghĩa|khái\s*niệm)'  # definition question → mcq
+            r'|(?:[Cc]âu)\s*\d+'
+        )
+        if re.search(mcq_pattern, query):
             logger.info(f"[classify:regex] type=mcq | query='{query[:80]}'")
             return {"query_type": "mcq", "search_params": {}}
 

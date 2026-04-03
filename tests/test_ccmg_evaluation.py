@@ -1,5 +1,5 @@
 """
-CCMG Chatbot Evaluation — Full Evaluation Runner (v2)
+CCMG Chatbot Evaluation — Full Evaluation Runner (v3)
 
 Đọc tất cả sheets từ file Excel, gửi từng câu hỏi + đáp án tới chatbot RAG
 (POST /chat/), so sánh:
@@ -7,21 +7,23 @@ CCMG Chatbot Evaluation — Full Evaluation Runner (v2)
   - Đáp án chatbot: trích từ câu trả lời của chatbot
   - Trích dẫn luật Excel: cột "Người giải lần đầu"
   - Trích dẫn luật chatbot: trích từ answer text + all top_k sources
+  - Thuật ngữ (mới): cột "Thuật ngữ" — chuẩn thuật ngữ cần trích dẫn
+  - Nội dung thuật ngữ (mới): cột "Nội dung thuật ngữ" — dùng để verify chuẩn xác
   - Top K sources: toàn bộ top_k sources từ API
 
 Output columns (sheet Chi tiết):
-  STT | Sheet | Loại | Câu hỏi | Phương án A–E | Đáp án Excel | Đáp án Chatbot | … | Trích dẫn | Top K | Lỗi
+  STT | Sheet | Loại | Câu hỏi | Phương án | Đáp án Excel | Đáp án Chatbot | …
+  | Kết quả | Điểm Lý do | Thuật ngữ Excel | Nội dung thuật ngữ | Trích dẫn | Top K | Lỗi
 
 Output:
   - ccmg_eval_results_<ts>.xlsx   Sheet "Tổng quan" + "Chi tiết"
   - ccmg_eval_results_<ts>.json  Chi tiết đầy đủ từng câu
 
 Chạy:
-    source /D/5.Remote/AI/ccmg/ccmg_chatbot/venv/Scripts/activate
     python tests/test_ccmg_evaluation.py
     python tests/test_ccmg_evaluation.py --max 10
     python tests/test_ccmg_evaluation.py --sheet 0
-    python tests/test_ccmg_evaluation.py --sheets 0 1 2
+    python tests/test_ccmg_evaluation.py --sheets 0 1
 """
 from __future__ import annotations
 
@@ -45,7 +47,7 @@ from tqdm import tqdm
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
-EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "(CTS) Đánh giá và tổng hợp tất cả câu hỏi bổ sung ngày 15.3.2026.xlsx"
+EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "Đánh giá và Tổng hợp tất cả câu hỏi bổ sung 19_03_2026.xlsx"
 API_BASE   = "http://localhost:8000"
 OUTPUT_DIR = Path(__file__).parent.parent / "data" / "eval_results"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -313,6 +315,102 @@ def compare_answers(
     }
 
 
+def score_term_citation(
+    term_label: str,
+    term_content: str,
+    chatbot_answer: str,
+    sources: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """
+    Verify that chatbot correctly cites the exact legal term.
+
+    Scoring approach:
+      1. exact: tất cả words của `term_label` đều xuất hiện trong answer text
+         (case-insensitive, bỏ stopwords trung Vietnamese)
+      2. content_match: độ overlap giữa `term_content` và answer text
+      3. source_match: term xuất hiện trong top_k source content
+
+    Returns: {score (float|None), verdict (str), details (str)}
+    """
+    if not term_label or normalize(term_label) in ("", "none"):
+        return {
+            "score": None,
+            "verdict": "Không có thuật ngữ ground truth",
+            "details": "",
+        }
+
+    cb_norm = normalize(chatbot_answer)
+    src_all_text = " ".join(
+        s.get("content", "") + " " + s.get("metadata", {}).get("law_title", "")
+        for s in sources
+    )
+    src_norm = normalize(src_all_text)
+
+    # ── 1. Exact term citation in answer text ─────────────────────────────────
+    # Remove stopwords to avoid "Luật" matching unrelated mentions
+    STOPWORDS_TERM = {
+        "và", "của", "theo", "được", "này", "đó", "là", "có", "không",
+        "để", "trong", "cho", "với", "như", "khi", "từ", "ra", "vào",
+        "mà", "đã", "hay", "hoặc", "tại", "nếu", "thì", "cũng", "các",
+        "sẽ", "đang", "về", "đến", "bởi", "vì", "nên", "sau", "trước",
+        "bằng", "năm", "quy", "định", "luật",
+    }
+    term_words = [w for w in normalize(term_label).split() if w not in STOPWORDS_TERM]
+    # Filter out short tokens and numbers-only
+    key_words = [w for w in term_words if len(w) > 2 and not w.isdigit()]
+
+    term_in_text = all(w in cb_norm for w in key_words) if key_words else False
+    term_in_src  = all(w in src_norm for w in key_words) if key_words else False
+
+    # ── 2. Content overlap ─────────────────────────────────────────────────────
+    term_content_norm = normalize(term_content) if term_content else ""
+    if term_content_norm:
+        content_words = set(term_content_norm.split()) - STOPWORDS_TERM
+        answer_words = set(cb_norm.split()) - STOPWORDS_TERM
+        overlap = len(content_words & answer_words)
+        total   = len(content_words) or 1
+        content_score = round(overlap / total * 100, 1)
+    else:
+        content_score = 0.0
+
+    # ── 3. Composite score ─────────────────────────────────────────────────────
+    if term_in_text and term_in_src:
+        score = 100.0
+        verdict = "✓ Đầy đủ"
+        detail = f"Thuật ngữ trong answer & sources: {' '.join(key_words)}"
+    elif term_in_text:
+        score = 80.0
+        verdict = "✓ Trong answer"
+        detail = f"Thuật ngữ trong answer nhưng không rõ trong sources: {' '.join(key_words)}"
+    elif term_in_src:
+        score = 60.0
+        verdict = "~ Trong sources"
+        detail = f"Thuật ngữ có trong sources nhưng không nổi bật trong answer: {' '.join(key_words)}"
+    elif content_score >= 60:
+        score = 50.0
+        verdict = "~ Gần đúng"
+        detail = f"Nội dung thuật ngữ khớp {content_score}% trong answer"
+    elif content_score >= 30:
+        score = 30.0
+        verdict = "△ Một phần"
+        detail = f"Nội dung thuật ngữ khớp {content_score}% trong answer"
+    elif key_words and any(w in cb_norm for w in key_words):
+        score = 20.0
+        verdict = "△ Thiếu"
+        found = [w for w in key_words if w in cb_norm]
+        detail = f"Một số từ khóa được nhắc: {found}"
+    else:
+        score = 0.0
+        verdict = "✗ Không có"
+        detail = f"Không tìm thấy: {' '.join(key_words)}"
+
+    return {
+        "score": score,
+        "verdict": verdict,
+        "details": detail,
+    }
+
+
 def score_reasoning(
     chatbot_answer: str,
     ground_truth_reasoning: str,
@@ -338,7 +436,7 @@ def score_reasoning(
     gt_norm = normalize(ground_truth_reasoning)
     cb_norm = normalize(chatbot_answer)
 
-    # ── Exact match ────────────────────────────────────────────────────────────
+    # Exact match
     if gt_norm == cb_norm:
         return {
             "score": 100.0,
@@ -346,28 +444,28 @@ def score_reasoning(
             "details": "Lý do trùng khớp hoàn toàn",
         }
 
-    # ── Citation overlap ───────────────────────────────────────────────────────
+    # Citation overlap
+    STOPWORDS = {
+        "và", "của", "theo", "được", "này", "đó", "là", "có", "không",
+        "để", "trong", "cho", "với", "như", "khi", "từ", "ra", "vào",
+        "mà", "đã", "hay", "hoặc", "tại", "nếu", "thì", "cũng", "các",
+        "sẽ", "đang", "về", "đến", "bởi", "vì", "nên", "sau", "trước",
+        "bằng", "năm", "quy", "định",
+    }
     gt_cites = set(extract_citations(gt_norm))
     cb_cites = set(extract_citations(cb_norm))
     cite_overlap = len(gt_cites & cb_cites)
     cite_total   = len(gt_cites | cb_cites) or 1
     cite_score   = round(cite_overlap / cite_total * 100, 1)
 
-    # ── Key word overlap ───────────────────────────────────────────────────────
-    STOPWORDS = {
-        "và", "của", "theo", "được", "này", "đó", "là", "có", "không",
-        "để", "trong", "cho", "với", "như", "khi", "từ", "ra", "vào",
-        "mà", "đã", "hay", "hoặc", "tại", "nếu", "thì", "cũng", "các",
-        "sẽ", "đang", "về", "đến", "bởi", "vì", "nên", "sau", "trước",
-        "tại", "từ", "cho", "bằng", "năm", "quy", "định",
-    }
+    # Key word overlap
     gt_words = set(gt_norm.split()) - STOPWORDS
     cb_words = set(cb_norm.split()) - STOPWORDS
     word_overlap = len(gt_words & cb_words)
     word_total   = len(gt_words | cb_words) or 1
     word_score   = round(word_overlap / word_total * 100, 1)
 
-    # ── Weighted composite ────────────────────────────────────────────────────
+    # Weighted composite
     composite = round(cite_score * 0.6 + word_score * 0.4, 1)
 
     if composite >= 80:
@@ -442,13 +540,18 @@ def load_excel(filepath: Path, sheet_indices: Optional[list[int]] = None) -> lis
                 col["question"] = i
             elif h_lo.startswith("đáp") and ("án" in h_lo or "ap" in h_lo) and "đúng" not in h_lo and "answer_options" not in col:
                 col["answer_options"] = i
+            elif "thuật ngữ" in h_lo and "thuật_ngữ" not in col:
+                col["thuật_ngữ"] = i
+            elif "nội dung thuật ngữ" in h_lo and "nội_dung_thuật_ngữ" not in col:
+                col["nội_dung_thuật_ngữ"] = i
 
-        # Fallback: use position
         col.setdefault("stt", 0)
         col.setdefault("question", 1)
         col.setdefault("answer_options", 2)
         col.setdefault("đáp_án_đúng", 3)
         col.setdefault("gt_reasoning", 5)
+        col.setdefault("thuật_ngữ", 16)
+        col.setdefault("nội_dung_thuật_ngữ", 17)
 
         def ri(row_data: tuple, idx: int, default: str = "") -> str:
             try:
@@ -470,6 +573,8 @@ def load_excel(filepath: Path, sheet_indices: Optional[list[int]] = None) -> lis
                 "answer_options":    ri(row, col["answer_options"], ""),
                 "gt_correct_answer": ri(row, col["đáp_án_đúng"], ""),
                 "gt_reasoning":      ri(row, col["gt_reasoning"], ""),
+                "gt_term_label":    ri(row, col["thuật_ngữ"], ""),
+                "gt_term_content":   ri(row, col["nội_dung_thuật_ngữ"], ""),
             })
 
     return all_records
@@ -559,6 +664,14 @@ async def run_evaluation(
             # ── Score reasoning quality ────────────────────────────────────────
             reasoning = score_reasoning(chatbot_answer, record["gt_reasoning"])
 
+            # ── Score term citation accuracy ────────────────────────────────────
+            term_result = score_term_citation(
+                term_label=record.get("gt_term_label", ""),
+                term_content=record.get("gt_term_content", ""),
+                chatbot_answer=chatbot_answer,
+                sources=sources,
+            )
+
             # ── Extract citations from answer text ─────────────────────────────
             cb_cites_from_text = extract_citations(chatbot_answer)
 
@@ -608,7 +721,6 @@ async def run_evaluation(
             opts_norm   = normalize(answer_opts)
             is_tf = any(kw in opts_norm for kw in ["đúng", "sai", "đúng\n", "sai\n"])
             question_type = "Đúng/Sai" if is_tf else "Trắc nghiệm"
-            opt_map = parse_mcq_options(answer_opts)
 
             results.append({
                 # ── Input data ─────────────────────────────────────────────────
@@ -617,16 +729,13 @@ async def run_evaluation(
                 "sheet_name":        record.get("sheet_name", ""),
                 "question":          record["question"],
                 "answer_options":    answer_opts,
-                "option_a":          opt_map.get("A", ""),
-                "option_b":          opt_map.get("B", ""),
-                "option_c":          opt_map.get("C", ""),
-                "option_d":          opt_map.get("D", ""),
-                "option_e":          opt_map.get("E", ""),
                 "question_type":     question_type,
                 # ── Ground truth ───────────────────────────────────────────────
                 "gt_correct_answer": record["gt_correct_answer"],
                 "gt_letter":         gt_letter,
                 "gt_reasoning":      record["gt_reasoning"],
+                "gt_term_label":    record.get("gt_term_label", ""),
+                "gt_term_content":   record.get("gt_term_content", ""),
                 # ── Chatbot response ───────────────────────────────────────────
                 "chatbot_answer":     chatbot_answer,
                 "cb_letter":         cb_letter,
@@ -637,6 +746,9 @@ async def run_evaluation(
                 "reasoning_score":   reasoning["score"],
                 "reasoning_verdict": reasoning["verdict"],
                 "reasoning_details": reasoning["details"],
+                "term_score":        term_result["score"],
+                "term_verdict":      term_result["verdict"],
+                "term_details":      term_result["details"],
                 # ── Citations ──────────────────────────────────────────────────
                 "gt_citations":       gt_cites_human,
                 "cb_citations_text":  cb_cites_text_human,
@@ -674,6 +786,12 @@ def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
     r_scores = [r["reasoning_score"] for r in answered if r.get("reasoning_score") is not None]
     avg_r    = round(sum(r_scores) / len(r_scores), 1) if r_scores else 0.0
 
+    # Term citation scores
+    term_scores_raw = [r["term_score"] for r in answered if r.get("term_score") is not None]
+    avg_term = round(sum(term_scores_raw) / len(term_scores_raw), 1) if term_scores_raw else 0.0
+    full_term = sum(1 for s in term_scores_raw if s >= 80) if term_scores_raw else 0
+    term_acc  = round(full_term / len(term_scores_raw) * 100, 1) if term_scores_raw else 0.0
+
     # Per question type
     tf_records = [r for r in answered if r.get("question_type") == "Đúng/Sai"]
     mc_records = [r for r in answered if r.get("question_type") == "Trắc nghiệm"]
@@ -704,6 +822,10 @@ def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "answer_match_count":     answer_matches,
         "answer_accuracy_pct":    answer_acc,
         "avg_reasoning_score_pct": avg_r,
+        "avg_term_score_pct":    avg_term,
+        "full_term_count":       full_term,
+        "term_accuracy_pct":     term_acc,
+        "term_evaluated":        len(term_scores_raw),
         # Per-type breakdown
         "tf_total":    len(tf_records),
         "tf_correct":  tf_correct,
@@ -834,6 +956,11 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("  Trong đó: Trắc nghiệm A/B/C/D/E",               f"{summary.get('mc_correct', 0)}/{summary.get('mc_total', 0)} ({summary.get('mc_accuracy', 0)}%)", False, None),
         ("─── Lý do giải thích ───",                         "",                    True,  "D9D9D9"),
         ("Điểm reasoning trung bình (%)",                    f"{summary.get('avg_reasoning_score_pct', 0)}", False, None),
+        ("─── Trích dẫn thuật ngữ (mới) ───",               "",                    True,  "D9D9D9"),
+        ("Câu hỏi có thuật ngữ để đánh giá",               summary.get("term_evaluated", 0),              False, None),
+        ("Trích dẫn đầy đủ / gần đầy (>=80%)",            summary.get("full_term_count", 0),              False, None),
+        ("Tỷ lệ trích dẫn đúng (%)",                       f"{summary.get('term_accuracy_pct', 0)}",      False, None),
+        ("Điểm trích dẫn thuật ngữ TB (%)",               f"{summary.get('avg_term_score_pct', 0)}",     False, None),
     ]
 
     # Per-sheet breakdown
@@ -864,6 +991,13 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
             except ValueError:
                 pass
 
+        if "Tỷ lệ trích dẫn đúng" in label:
+            try:
+                pct2 = float(str(value).replace("%", ""))
+                c2.fill = _acc_fill(pct2)
+            except ValueError:
+                pass
+
     # ════════════════════════════════════════════════════════════════════════════
     # Sheet 2: Chi tiết
     # ════════════════════════════════════════════════════════════════════════════
@@ -875,11 +1009,7 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("Sheet",                       20),
         ("Loại",                       10),
         ("Câu hỏi",                    50),
-        ("Phương án\nA",               40),
-        ("Phương án\nB",               40),
-        ("Phương án\nC",               40),
-        ("Phương án\nD",               40),
-        ("Phương án\nE",               32),
+        ("Phương án",                  55),
         ("Đáp án Excel",               12),
         ("Đáp án\nChatbot",           12),
         ("Kết quả",                    28),
@@ -891,17 +1021,35 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         ("Trích dẫn\nChatbot (all)",   35),
         ("Trích dẫn\nChatbot (text)",  35),
         ("Trích dẫn\nChatbot (src)",   35),
+        ("Thuật ngữ\n(Excel)",         40),
+        ("Nội dung\nthuật ngữ",        50),
+        ("Điểm\nTrích dẫn TT",         12),
+        ("Đánh giá\nTrích dẫn TT",    18),
         ("Top K Sources",               60),
         ("Lỗi",                       20),
     ]
 
     HDR_BG = (
-        ["2E5090", "2E5090", "2E5090", "2E5090"]
-        + ["1F497D"] * 5
+        ["2E5090"] * 4
+        + ["1F497D"]  # Phương án (full text từ cột Đáp án Excel nguồn)
         + [
-            "375623", "375623", "7B2C2C", "375623",
-            "375623", "1F3864", "5B2C6F", "1F3864",
-            "1F3864", "1F3864", "1F3864", "4A235A", "C00000",
+            "375623",  # Đáp án Excel
+            "375623",  # Đáp án Chatbot
+            "7B2C2C",  # Kết quả
+            "375623",  # Điểm Lý do
+            "7B2C2C",  # Đánh giá Lý do
+            "375623",  # Lời giải Excel
+            "375623",  # Lời giải Chatbot
+            "1F3864",  # Trích dẫn Excel
+            "5B2C6F",  # Trích dẫn Chatbot all
+            "5B2C6F",  # Trích dẫn Chatbot text
+            "5B2C6F",  # Trích dẫn Chatbot src
+            "1F497D",  # Thuật ngữ Excel
+            "1F497D",  # Nội dung thuật ngữ
+            "1F497D",  # Điểm Trích dẫn TT
+            "1F497D",  # Đánh giá Trích dẫn TT
+            "1F3864",  # Top K
+            "C00000",  # Lỗi
         ]
     )
 
@@ -934,23 +1082,38 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
         _dat(ws2, excel_row, 2,  r.get("sheet_name", ""),             bg=row_bg)
         _dat(ws2, excel_row, 3,  r.get("question_type", ""),          bg=row_bg)
         _dat(ws2, excel_row, 4,  r.get("question", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 5,  r.get("option_a", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 6,  r.get("option_b", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 7,  r.get("option_c", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 8,  r.get("option_d", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 9,  r.get("option_e", ""),               bg=row_bg)
-        _dat(ws2, excel_row, 10, r.get("gt_correct_answer", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 11, r.get("cb_letter", ""),              bg=row_bg)
-        c12 = _dat(ws2, excel_row, 12, r.get("answer_verdict", ""),   bg=row_bg, color=ver_col)
-        c12.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
-        _dat(ws2, excel_row, 13, r.get("reasoning_score", ""),       bg=row_bg)
-        _dat(ws2, excel_row, 14, r.get("reasoning_verdict", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 15, r.get("gt_reasoning", ""),          bg=row_bg)
-        _dat(ws2, excel_row, 16, r.get("chatbot_answer", ""),        bg=row_bg)
-        _dat(ws2, excel_row, 17, r.get("gt_citations", ""),          bg=row_bg)
-        _dat(ws2, excel_row, 18, r.get("cb_citations_all", ""),      bg=row_bg)
-        _dat(ws2, excel_row, 19, r.get("cb_citations_text", ""),     bg=row_bg)
-        _dat(ws2, excel_row, 20, r.get("cb_citations_sources", ""),  bg=row_bg)
+        _dat(ws2, excel_row, 5,  r.get("answer_options", ""),         bg=row_bg)
+        _dat(ws2, excel_row, 6, r.get("gt_correct_answer", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 7, r.get("cb_letter", ""),              bg=row_bg)
+        c8 = _dat(ws2, excel_row, 8, r.get("answer_verdict", ""),   bg=row_bg, color=ver_col)
+        c8.font = Font(name="Calibri", bold=True, size=10, color=ver_col)
+        _dat(ws2, excel_row, 9, r.get("reasoning_score", ""),       bg=row_bg)
+        _dat(ws2, excel_row, 10, r.get("reasoning_verdict", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 11, r.get("gt_reasoning", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 12, r.get("chatbot_answer", ""),        bg=row_bg)
+        _dat(ws2, excel_row, 13, r.get("gt_citations", ""),          bg=row_bg)
+        _dat(ws2, excel_row, 14, r.get("cb_citations_all", ""),      bg=row_bg)
+        _dat(ws2, excel_row, 15, r.get("cb_citations_text", ""),     bg=row_bg)
+        _dat(ws2, excel_row, 16, r.get("cb_citations_sources", ""),  bg=row_bg)
+        _dat(ws2, excel_row, 17, r.get("gt_term_label", ""),         bg=row_bg)
+        _dat(ws2, excel_row, 18, r.get("gt_term_content", ""),       bg=row_bg)
+
+        term_score = r.get("term_score")
+        term_score_str = f"{term_score}" if term_score is not None else ""
+        term_score_bg = row_bg
+        if term_score is not None:
+            if term_score >= 80:
+                term_score_bg = "D6E4BC"
+            elif term_score >= 50:
+                term_score_bg = "FFE699"
+            else:
+                term_score_bg = "FFCCCC"
+        _dat(ws2, excel_row, 19, term_score_str, bg=term_score_bg)
+
+        term_verdict = r.get("term_verdict", "")
+        tv_color = "375623" if (term_score or 0) >= 80 else ("7F6000" if (term_score or 0) >= 50 else "C00000")
+        c20 = _dat(ws2, excel_row, 20, term_verdict, bg=row_bg, color=tv_color)
+        c20.font = Font(name="Calibri", bold=True, size=10, color=tv_color)
 
         # Format top_k sources as compact string
         top_src_str = ""
@@ -1044,6 +1207,9 @@ async def main():
     print(f"  Trắc nghiệm: {summary.get('mc_correct', 0)}/{summary.get('mc_total', 0)} "
           f"({summary.get('mc_accuracy', 0)}%)")
     print(f"  Reasoning TB: {summary.get('avg_reasoning_score_pct', 0)}%")
+    print(f"  Trích dẫn TT đúng: {summary.get('full_term_count', 0)}/{summary.get('term_evaluated', 0)} "
+          f"({summary.get('term_accuracy_pct', 0)}%)")
+    print(f"  Điểm TT TB:   {summary.get('avg_term_score_pct', 0)}%")
     if summary.get("per_sheet"):
         print("  Chi tiết theo sheet:")
         for name, s in summary["per_sheet"].items():
@@ -1104,6 +1270,42 @@ def test_parse_mcq_options_multiline_option() -> None:
     m = parse_mcq_options(s)
     assert "tiếp A" in m["A"]
     assert m["B"] == "Chỉ B"
+
+
+def test_score_term_citation_full_match() -> None:
+    """Thuật ngữ xuất hiện đầy đủ trong answer và sources → 100%"""
+    r = score_term_citation(
+        term_label="khoản 1 Điều 2 Luật Nhà ở 2023",
+        term_content="Điều 2. Giải thích từ ngữ...",
+        chatbot_answer="Căn cứ khoản 1 Điều 2 Luật Nhà ở 2023 quy định...",
+        sources=[{"content": "khoản 1 Điều 2 Luật Nhà ở 2023", "metadata": {}}],
+    )
+    assert r["score"] == 100.0
+    assert "✓" in r["verdict"]
+
+
+def test_score_term_citation_partial_in_answer_only() -> None:
+    """Thuật ngữ trong answer nhưng không rõ trong sources → 80%"""
+    r = score_term_citation(
+        term_label="khoản 2 Điều 61",
+        term_content="Điều 61. Điều kiện kinh doanh...",
+        chatbot_answer="Theo khoản 2 Điều 61 Luật Kinh doanh BĐS...",
+        sources=[{"content": "Không có gì liên quan", "metadata": {}}],
+    )
+    assert r["score"] == 80.0
+
+
+def test_score_term_citation_no_term() -> None:
+    """Không có thuật ngữ ground truth → None"""
+    r = score_term_citation("", "Nội dung", "Câu trả lời", [])
+    assert r["score"] is None
+    assert "Không có thuật ngữ" in r["verdict"]
+
+
+def test_score_term_citation_none_label() -> None:
+    """term_label=None → None"""
+    r = score_term_citation(None, None, "Câu trả lời", [])
+    assert r["score"] is None
 
 
 if __name__ == "__main__":
