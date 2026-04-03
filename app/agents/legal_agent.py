@@ -21,6 +21,7 @@ DI pattern:
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, Optional
 
 from langchain_core.language_models import BaseChatModel
@@ -108,6 +109,11 @@ class LegalAgent:
                 {
                     "messages": [{"role": "user", "content": request.query}],
                     "request_filters": getattr(request, "filters", None) or {},
+                    "quiz": {
+                        "question_id": getattr(request, "question_id", None),
+                        "choices": getattr(request, "choices", None),
+                        "correct_answer": getattr(request, "correct_answer", None),
+                    },
                 },
                 config,
             )
@@ -132,6 +138,95 @@ class LegalAgent:
                     metadata=doc.get("metadata", {}),
                 ))
 
+            # MCQ post-processing: determine selected option and correctness when quiz data is provided
+            selected_option: Optional[str] = None
+            is_correct: Optional[bool] = None
+            explanation: Optional[str] = None
+
+            try:
+                # known correct answer sent by frontend
+                correct_from_request = getattr(request, "correct_answer", None)
+
+                # try to find correct answer inside retrieved docs' metadata
+                correct_from_docs = None
+                for d in retrieved_docs:
+                    meta = d.get("metadata", {}) or {}
+                    for key in ("correct_answer", "correct_option", "answer", "solution"):
+                        if key in meta and meta.get(key):
+                            correct_from_docs = meta.get(key)
+                            break
+                    if correct_from_docs:
+                        break
+
+                ai_text = (answer or "").strip()
+
+                # 1) If frontend provided a known correct answer, use it for evaluation
+                if correct_from_request:
+                    selected_option = None
+                    # if AI's answer explicitly contains a letter (A/B/C...), capture it
+                    m = re.search(r"\b([A-Z])\b", ai_text, re.IGNORECASE)
+                    if m and getattr(request, "choices", None):
+                        letter = m.group(1).upper()
+                        idx = ord(letter) - 65
+                        if 0 <= idx < len(request.choices):
+                            selected_option = letter
+                        else:
+                            selected_option = ai_text
+                    else:
+                        # fallback: try to match ai_text to one of the choices
+                        if getattr(request, "choices", None):
+                            for opt in request.choices:
+                                if opt and opt.lower() in ai_text.lower():
+                                    selected_option = opt
+                                    break
+                        if not selected_option:
+                            selected_option = ai_text
+
+                    # normalize comparison
+                    is_correct = (
+                        str(selected_option).strip().lower() == str(correct_from_request).strip().lower()
+                    )
+
+                else:
+                    # 2) If no correct answer from frontend, try to infer selected option from AI text + choices
+                    if getattr(request, "choices", None):
+                        # check for letter answer like 'A' or 'B'
+                        m = re.search(r"\b([A-D])\b", ai_text, re.IGNORECASE)
+                        if m:
+                            letter = m.group(1).upper()
+                            idx = ord(letter) - 65
+                            if 0 <= idx < len(request.choices):
+                                selected_option = letter
+                                # if choices are like 'A. text', try to extract full text
+                                selected_text = request.choices[idx]
+                            else:
+                                selected_option = ai_text
+                        else:
+                            # try to match choice text
+                            for opt in request.choices:
+                                if opt and opt.lower() in ai_text.lower():
+                                    selected_option = opt
+                                    break
+
+                    # 3) If retrieved docs contain canonical answer, set correctness
+                    if correct_from_docs:
+                        # prefer letter match if both exist
+                        if selected_option:
+                            is_correct = (
+                                str(selected_option).strip().lower() == str(correct_from_docs).strip().lower()
+                            )
+                        else:
+                            selected_option = correct_from_docs
+                            is_correct = True
+
+                # explanation: use AI generation as explanation if not empty
+                explanation = ai_text if ai_text else None
+            except Exception:
+                # never fail the whole request for post-processing issues
+                selected_option = None
+                is_correct = None
+                explanation = answer
+
             self.chat_history_service.add_message(
                 session_id, "user", request.query,
                 metadata={"filters": request.filters or {}},
@@ -150,6 +245,9 @@ class LegalAgent:
                 "session_id": session_id,
                 "user_id": user_id,
                 "query": request.query,
+                "selected_option": selected_option,
+                "is_correct": is_correct,
+                "explanation": explanation,
             }
 
         except ChatValidationError:

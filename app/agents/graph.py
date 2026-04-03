@@ -1003,6 +1003,12 @@ def _build_generate(llm: BaseChatModel):
                 "khoản 2+ = ủy quyền).\n\n"
             )
 
+        # ── Prompt (no history) ──────────────────────────────────────────────────
+        # HISTORY DISABLED: only docs + query. Each question is answered independently.
+        # If the front-end sent quiz data (choices), include them and ask the LLM to answer in a structured format
+        quiz = state.get("quiz") or {}
+        choices = quiz.get("choices") if isinstance(quiz, dict) else None
+        correct_answer = quiz.get("correct_answer") if isinstance(quiz, dict) else None
         user_content = (
             f"{intent_block}"
             "Yêu cầu nguồn tham khảo:\n"
@@ -1019,6 +1025,29 @@ def _build_generate(llm: BaseChatModel):
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
+        if choices:
+            # Normalize choice list into lettered options if not already
+            choice_lines = []
+            for i, opt in enumerate(choices):
+                letter = chr(65 + i)
+                choice_lines.append(f"{letter}. {opt}")
+            choices_block = "\n".join(choice_lines)
+
+            # Append MCQ instructions: request a concise structured reply for deterministic parsing
+            mcq_instructions = (
+                "\n\nCác lựa chọn:\n" + choices_block
+            )
+            
+            if correct_answer:
+                mcq_instructions += f"\n\nLƯU Ý: Đáp án đúng đã biết là: **{correct_answer}**. Hãy tập trung giải thích tại sao đáp án này là đúng dựa trên tài liệu pháp luật ở trên."
+            
+            mcq_instructions += (
+                "\n\nYÊU CẦU (quan trọng): Nếu có các lựa chọn, hãy CHỌN DUY NHẤT một chữ cái hoa (A/B/C/...) tương ứng với lựa chọn tốt nhất,"
+                " rồi trả về dưới định dạng chính xác như sau (không thêm văn bản khác):\n"
+                "ANSWER: <LETTER>\nEXPLANATION: <short explanation in Vietnamese>\n"
+                "Giữ explanation ngắn gọn (1-2 câu)."
+            )
+            user_content = user_content + mcq_instructions
 
         prompt_messages = [
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},

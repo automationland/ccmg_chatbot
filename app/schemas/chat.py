@@ -41,6 +41,18 @@ class ChatRequest(BaseModel):
         None,
         description="Existing chat session ID. Leave empty to create a new session.",
     )
+    question_id: Optional[str] = Field(
+        None,
+        description="Optional quiz question ID when the chat is invoked from a quiz page",
+    )
+    choices: Optional[List[str]] = Field(
+        None,
+        description="Optional ordered list of multiple-choice options (e.g. [\"A. ...\", \"B. ...\"])",
+    )
+    correct_answer: Optional[str] = Field(
+        None,
+        description="Optional known correct answer (letter or full text). If provided, backend can deterministically evaluate correctness.",
+    )
     top_k: int = Field(5, ge=1, le=20, description="Number of relevant documents to retrieve (default: 5)")
     filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters for search")
 
@@ -55,3 +67,7 @@ class ChatResponse(BaseModel):
     query: str = Field(..., description="Original query")
     session_id: str = Field(..., description="Session ID for tracking history")
     user_id: Optional[str] = Field(None, description="User ID owning this session")
+    # MCQ related fields (optional)
+    selected_option: Optional[str] = Field(None, description="Option selected by AI (letter or full text)")
+    is_correct: Optional[bool] = Field(None, description="Whether the selected option is correct (if known)")
+    explanation: Optional[str] = Field(None, description="Short explanation for the answer")

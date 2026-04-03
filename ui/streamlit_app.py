@@ -207,6 +207,21 @@ if "chat_history" not in st.session_state:
     st.session_state["chat_history"] = []
 
 # ==========================================
+# Auto-fill from URL params (for quiz integration)
+# ==========================================
+query_params = st.query_params
+if query_params.get("query"):
+    st.session_state["_pending_question"] = query_params["query"]
+if query_params.get("choices"):
+    # Assume choices separated by '|'
+    choices_str = query_params["choices"]
+    st.session_state["_auto_choices"] = choices_str.split("|")
+if query_params.get("question_id"):
+    st.session_state["_auto_qid"] = query_params["question_id"]
+if query_params.get("correct_answer"):
+    st.session_state["_auto_correct"] = query_params["correct_answer"]
+
+# ==========================================
 # Custom CSS
 # ==========================================
 st.markdown("""
@@ -319,6 +334,17 @@ if page == "Chat Assistant":
 
     for msg in st.session_state["chat_history"]:
         with st.chat_message(msg["role"]):
+            # If assistant message contains MCQ evaluation, show result icon
+            if msg.get("role") == "assistant" and msg.get("is_correct") is not None:
+                is_correct = msg.get("is_correct")
+                selected = msg.get("selected_option")
+                expl = msg.get("explanation")
+                icon = "✅" if is_correct else "❌"
+                label = f"{icon} AI chọn: **{selected}**"
+                if expl:
+                    label += f" — {expl}"
+                st.markdown(label)
+
             st.markdown(format_md(msg["content"]))
             if msg.get("citations"):
                 with st.expander("📚 Nguồn trích dẫn"):
@@ -350,10 +376,13 @@ if page == "Chat Assistant":
     prompt = st.chat_input("Nhập câu hỏi ôn thi của bạn...")
     question = pending or prompt
 
+    # Quiz options: allow frontend to mark this as MCQ and provide choices
+    with st.expander("⚙️ Quiz options (chỉ với câu trắc nghiệm)", expanded=bool(st.session_state.get("_auto_choices"))):
+        qid = st.text_input("Question ID (tuỳ chọn)", value=st.session_state.get("_auto_qid", ""), key="ui_qid")
+        choices_text = st.text_area("Choices (một lựa chọn mỗi dòng)", value="\n".join(st.session_state.get("_auto_choices", [])), key="ui_choices")
+        correct_answer_ui = st.text_input("Correct answer (optional, letter or text)", value=st.session_state.get("_auto_correct", ""), key="ui_correct")
+
     if question:
-        st.session_state["chat_history"].append({"role": "user", "content": question})
-        with st.chat_message("user"):
-            st.markdown(question)
 
         with st.chat_message("assistant"):
             placeholder = st.empty()
@@ -364,6 +393,16 @@ if page == "Chat Assistant":
                     "query": question,
                     "session_id": st.session_state["session_id"],
                 }
+                # Attach quiz payload when provided
+                choices = [c.strip() for c in choices_text.splitlines() if c.strip()]
+                if qid or choices or correct_answer_ui:
+                    payload["question_id"] = qid or None
+                    payload["choices"] = choices or None
+                    payload["correct_answer"] = correct_answer_ui or None
+
+                # Clear auto-filled values after sending
+                for key in ["_auto_qid", "_auto_choices", "_auto_correct"]:
+                    st.session_state.pop(key, None)
                 response = requests.post(f"{API_URL}/chat/", json=payload, timeout=120)
 
                 if response.status_code == 200:

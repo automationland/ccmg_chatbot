@@ -345,4 +345,4 @@ curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" -d '
 >
 > ---
 >
-> ✅ Đang tồn đọng **TASK-08 (Prompt Engineering)** và **TASK-06 (Bổ sung test script)**. Bạn muốn triển khai cái nào trước?
+> ✅ Đang tồn đọng **TASK-08 (Prompt Engineering)** và **TASK-06 (Bổ sung test script)**. Bạn muốn triển kh  
