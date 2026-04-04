@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     allowed_origins: List[str] = ["*"]
 
     # Model Settings
-    embedding_model: str = "minhquan6203/paraphrase-vietnamese-law"
+    embedding_model: str = ""
     embedding_device: str = "cpu"
     embedding_batch_size: int = 16
     enable_dense_vector: bool = True

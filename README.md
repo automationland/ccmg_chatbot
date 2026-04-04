@@ -68,88 +68,105 @@ ccmg_chatbot/
 
 ```mermaid
 flowchart TD
-    %% ===== USER =====
     USER([User])
+    ROUTER[POST /chat]
+    AGENT[LegalAgent]
 
-    %% ===== ENTRY =====
-    ROUTER["POST /chat"]
-    AGENT["LegalAgent"]
-
-    %% ===== PIPELINE =====
-    subgraph PIPELINE["Query Processing Pipeline"]
+    subgraph PIPELINE [Query Processing Pipeline]
         direction TB
+        A[Preprocess Query]
 
-        A["Preprocess Query"]
+        subgraph INTENT [Intent Detection]
+            B1[Regex Rules]
+            B2[LLM Fallback]
+            B_OUT[Intent]
 
-        %% INTENT
-        subgraph INTENT["Intent Detection"]
-            B1["Regex Rules"]
-            B2["LLM Fallback"]
-            B1 -->|Matched| B_OUT["Intent"]
-            B1 -->|No match| B2 --> B_OUT
+            B1 -->|Matched| B_OUT
+            B1 -->|No match| B2
+            B2 --> B_OUT
         end
 
-        %% MAIN
-        C["Retrieve Context"]
-        D["Relevance Check"]
-        E["Query Reformulation"]
-        F["Generate Answer"]
+        subgraph QA_LOOKUP [QA Lookup]
+            QA_SEARCH[Vector search on QA Collection]
+            QA_HIGH[High sim > 0.92 Return directly]
+            QA_MED[Mid sim 0.75-0.92 Use as context]
+            QA_LOW[Low sim < 0.75 Full RAG]
 
-        G["Greeting"]
-        H["General Chat"]
+            QA_SEARCH --> QA_HIGH
+            QA_SEARCH --> QA_MED
+            QA_SEARCH --> QA_LOW
+        end
 
-        I["Finalize"]
+        C[Retrieve Context]
+        D[Relevance Check]
+        E[Query Reformulation]
+        F_QA[Return QA Answer]
+        F_HYBRID[Generate with QA Context]
+        F_RAG[Generate Answer]
+        G[Greeting]
+        H[General Chat]
+        I[Finalize]
 
-        %% Flow
-        A --> B1
-
-        B_OUT -->|Legal Query| C
+        A --> INTENT
+        B_OUT -->|Legal| QA_SEARCH
         B_OUT -->|Greeting| G
         B_OUT -->|General| H
 
+        QA_HIGH --> F_QA
+        QA_MED --> F_HYBRID
+        QA_LOW --> C
+
+        F_HYBRID -.->|uses as context| C
+
         C --> D
-        D -->|Good| F
+        D -->|Good| F_RAG
         D -->|Bad| E
         E --> C
 
-        %% FIXED PART
-        F --> I
-
+        F_QA --> I
+        F_HYBRID --> I
+        F_RAG --> I
         G --> I
         H --> I
     end
 
-    %% ===== SERVICES =====
-    subgraph SERVICES["Core Services"]
-        RAG["RAG Service"]
-        SEARCH["Vector Search"]
-        WEB["Web Search"]
-        LLM["LLM"]
-        HISTORY["Chat History"]
+    subgraph SERVICES [Core Services]
+        QA_SVC[QA Vector Search]
+        RAG_SVC[RAG Service]
+        WEB[Web Search]
+        LLM[LLM]
+        HISTORY[Chat History]
     end
 
-    %% ===== STORAGE =====
-    subgraph STORAGE["Data Layer"]
-        VECTOR_DB["Vector DB"]
-        DB["Database"]
+    subgraph STORAGE [Data Layer]
+        QA_COL[(QA Collection - Curated)]
+        QUERY_LOG[(Query Log)]
+        HUMAN_REVIEW{Human Review}
+        VECTOR_DB[(Vector DB - Documents)]
+        DB[(Database)]
     end
 
-    %% ===== MAIN FLOW =====
     USER --> ROUTER --> AGENT --> PIPELINE
-    PIPELINE --> AGENT --> RESPONSE["Response"]
-    RESPONSE --> USER
+    PIPELINE --> AGENT --> RESPONSE[Response] --> USER
 
-    %% ===== SERVICE CALLS (dashed) =====
-    C -.-> RAG
-    RAG -.-> SEARCH -.-> VECTOR_DB
-    RAG -.-> WEB
+    QA_SEARCH -.-> QA_SVC
+    QA_SVC -.-> QA_COL
 
-    %% QUAN TRỌNG: LLM chỉ là dependency
-    F -.-> LLM
+    C -.-> RAG_SVC
+    RAG_SVC -.-> VECTOR_DB
+    RAG_SVC -.-> WEB
+
+    F_QA -.-> LLM
+    F_HYBRID -.-> LLM
+    F_RAG -.-> LLM
     B2 -.-> LLM
 
-    %% HISTORY
-    AGENT -.-> HISTORY -.-> DB
+    AGENT -.-> HISTORY
+    HISTORY -.-> DB
+
+    AGENT -.-> QUERY_LOG
+    QUERY_LOG -->|Review and curate| HUMAN_REVIEW
+    HUMAN_REVIEW -->|Promote| QA_COL
 ```
 
 **Luồng nạp tài liệu (Ingest tài liệu giảng dạy/luật BĐS):**

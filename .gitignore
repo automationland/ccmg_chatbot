@@ -65,3 +65,6 @@ htmlcov/
 
 data/data_test
 data/eval_results/
+
+
+/public/

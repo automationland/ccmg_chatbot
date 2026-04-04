@@ -1,5 +1,5 @@
 """
-Embedding service sử dụng minhquan6203/paraphrase-vietnamese-law.
+Embedding service sử dụng minhquan6203/paraphrase-vietnamese-law or BAAI/bge-m3.
 
 Model này là sentence-transformers fine-tuned cho văn bản luật Việt Nam:
 - Architecture: XLM-RoBERTa (paraphrase-multilingual-mpnet-base-v2)
