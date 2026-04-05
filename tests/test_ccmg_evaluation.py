@@ -47,7 +47,7 @@ from tqdm import tqdm
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
-EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "Đánh giá và Tổng hợp tất cả câu hỏi bổ sung 19_03_2026.xlsx"
+EXCEL_PATH = Path(__file__).parent.parent / "data" / "data_test" / "(CTS) Đánh giá và tổng hợp tất cả câu hỏi bổ sung ngày 15.3.2026.xlsx"
 API_BASE   = "http://localhost:8000"
 OUTPUT_DIR = Path(__file__).parent.parent / "data" / "eval_results"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

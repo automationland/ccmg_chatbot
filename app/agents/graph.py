@@ -385,6 +385,49 @@ def _sanitize_web_source_phrasing(answer: str) -> str:
     return sanitized.strip()
 
 
+def _postprocess_generated_answer(answer: str, query_type: str) -> str:
+    """
+    Normalize model output for chat UI: remove external links/URLs and fix glued blocks.
+
+    Models sometimes concatenate 📌 / --- / section headers on one line; downstream
+    renderers then show a "wall of text".
+    """
+    if not answer:
+        return answer
+
+    text = answer
+
+    # Markdown links pointing to http(s): keep anchor text only
+    text = re.sub(r"\[([^\]]*)\]\(\s*https?://[^)]+\)", r"\1", text)
+    # Empty markdown links often copied from citation UIs
+    text = re.sub(r"\[\s*\]\(\s*https?://[^)]+\)", "", text)
+    # Bare URLs
+    text = re.sub(r"https?://[^\s)\]>\"']+", "", text)
+
+    # Pin / note markers must start on a new paragraph
+    text = re.sub(r"([^\n])📌", r"\1\n\n📌", text)
+    text = re.sub(r"([^\n])💡", r"\1\n\n💡", text)
+
+    # Horizontal rule on its own line
+    text = re.sub(r"(?<!\n)---(?=\s)", r"\n\n---", text)
+    text = re.sub(r"---\s*([^\n\r])", r"---\n\n\1", text)
+
+    # LEX-style bold section headers (lookup / concept)
+    if query_type in {"lookup", "concept"}:
+        text = re.sub(
+            r"([^\n])\s*(\*\*(?:Trả lời ngắn gọn|Chi tiết phân tích|Quyền cụ thể|Nghĩa vụ cụ thể|"
+            r"Phân tích thực tiễn|Khuyến nghị)\b[^*\n]*\*\*)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    # Trim spaces left when URLs were stripped
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
+
+
 def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
     """
     Build conversation memory from persisted thread messages.
@@ -1024,7 +1067,9 @@ def _build_generate(llm: BaseChatModel):
             "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc cách diễn đạt nào "
             "cho thấy câu trả lời lấy từ web.\n"
             "6) Nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản).\n"
-            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n\n"
+            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n"
+            "8) CẤM URL và cấm markdown link dạng [text](URL); mọi căn cứ phải là tên văn bản + "
+            "điều/khoản và trích nội dung từ RAG.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
@@ -1049,6 +1094,7 @@ def _build_generate(llm: BaseChatModel):
             answer = str(content)
 
         answer = _sanitize_web_source_phrasing(answer)
+        answer = _postprocess_generated_answer(answer, query_type)
 
         logger.info(f"[generate] answer length={len(answer)} chars")
         return {"generation": answer}
