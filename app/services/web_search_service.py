@@ -1,4 +1,4 @@
-"""Web search service using SerpAPI Google AI Mode."""
+"""Web search service using pluggable external providers (SerpAPI/Tavily)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,10 @@ from functools import lru_cache
 from typing import Any, Deque
 
 import serpapi
+try:
+    from tavily import TavilyClient
+except Exception:  # pragma: no cover - optional dependency at runtime
+    TavilyClient = None
 
 from app.config.settings import get_settings
 from app.core.logger import logger
@@ -21,6 +25,18 @@ _SERPAPI_429_PATTERNS = (
     "quota exceeded",
     "monthly search limit",
 )
+
+_TAVILY_429_PATTERNS = (
+    "rate limit",
+    "429",
+    "usage limit exceeded",
+    "quota",
+)
+
+_TAVILY_MAX_QUERY_CHARS = 400
+_TAVILY_MAX_RESULTS = 4
+
+_SUPPORTED_WEB_SEARCH_PROVIDERS = {"serpapi", "tavily"}
 
 
 def _timestamp_s() -> float:
@@ -67,7 +83,7 @@ def _strip_references_section(markdown_text: str) -> str:
 
 class WebSearchService:
     """
-    Wraps SerpAPI client for external AI-mode search context.
+    Wrap external web-search providers for additional context.
 
     Manages a pool of API keys with round-robin dispatch and per-key 429 fallback.
     Keys that hit rate limits are skipped for the remainder of their cooldown
@@ -77,54 +93,81 @@ class WebSearchService:
     def __init__(self) -> None:
         settings = get_settings()
 
-        # Build the key pool — serpapi_api_keys list takes priority;
-        # fall back to the legacy single-key field for migration.
-        raw_keys = settings.serpapi_api_keys
-        if not raw_keys and settings.serpapi_api_key:
-            raw_keys = [settings.serpapi_api_key]
+        provider = (settings.web_search_provider or "serpapi").strip().lower()
+        if provider not in _SUPPORTED_WEB_SEARCH_PROVIDERS:
+            logger.warning(
+                f"[web_search] unsupported provider='{provider}', fallback='serpapi'"
+            )
+            provider = "serpapi"
+        self._provider = provider
+
+        # Provider-specific key pools. List field takes priority over legacy single key.
+        raw_keys: list[str] = []
+        if self._provider == "tavily":
+            raw_keys = settings.tavily_api_keys
+            if not raw_keys and settings.tavily_api_key:
+                raw_keys = [settings.tavily_api_key]
+        else:
+            raw_keys = settings.serpapi_api_keys
+            if not raw_keys and settings.serpapi_api_key:
+                raw_keys = [settings.serpapi_api_key]
 
         self._pool: Deque[str] = deque(k for k in raw_keys if k)
+        self._cursor = 0
         self._lock = threading.Lock()
         self._cooldown_until: dict[str, float] = {}
+        self._rewrite_llm = None
+        self._rewrite_llm_init_attempted = False
 
         if self._pool:
-            logger.info(f"[web_search] pool initialized with {len(self._pool)} key(s)")
+            logger.info(
+                f"[web_search] provider={self._provider} pool initialized with {len(self._pool)} key(s)"
+            )
         else:
-            logger.warning("[web_search] no SerpAPI keys configured")
+            logger.warning(f"[web_search] provider={self._provider} has no API keys configured")
 
     # ------------------------------------------------------------------ #
     # Internal helpers                                                     #
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _is_rate_limit(exc: Exception) -> bool:
+    def _contains_any(msg: str, patterns: tuple[str, ...]) -> bool:
+        return any(pat.lower() in msg for pat in patterns)
+
+    def _is_rate_limit(self, exc: Exception) -> bool:
         """Return True when exc likely signals a 429 Too-Many-Requests."""
         msg = str(exc).lower()
-        return any(pat.lower() in msg for pat in _SERPAPI_429_PATTERNS)
+        if self._provider == "tavily":
+            return self._contains_any(msg, _TAVILY_429_PATTERNS)
+        return self._contains_any(msg, _SERPAPI_429_PATTERNS)
 
     def _get_key(self) -> str | None:
         """Return the next available key, or None when the pool is exhausted."""
         now = _timestamp_s()
 
         with self._lock:
-            # 1. Remove keys still in cooldown.
-            self._pool = deque(
-                k for k in self._pool if self._cooldown_until.get(k, 0) <= now
-            )
-
             if not self._pool:
                 return None
 
-            # 2. Round-robin: rotate left so the same key isn't retried consecutively.
-            self._pool.rotate(-1)
-            return self._pool[0]
+            pool = list(self._pool)
+            pool_len = len(pool)
+            for offset in range(pool_len):
+                idx = (self._cursor + offset) % pool_len
+                key = pool[idx]
+                if self._cooldown_until.get(key, 0) <= now:
+                    self._cursor = (idx + 1) % pool_len
+                    return key
+
+            return None
 
     def _mark_rate_limited(self, key: str) -> None:
         """Penalise a key for 30 s after a 429 response."""
         cooldown_until = _timestamp_s() + 30.0
         with self._lock:
             self._cooldown_until[key] = cooldown_until
-        logger.warning(f"[web_search] key {key[:8]}… rate-limited until {cooldown_until:.0f}s")
+        logger.warning(
+            f"[web_search] provider={self._provider} key {key[:8]}... rate-limited until {cooldown_until:.0f}s"
+        )
 
     # ------------------------------------------------------------------ #
     # Public API                                                           #
@@ -275,17 +318,200 @@ class WebSearchService:
 
         return "\n\n".join(blocks)
 
+    def _search_serpapi(self, query: str, key: str) -> dict[str, Any]:
+        """Call SerpAPI Google AI mode."""
+        client = serpapi.Client(api_key=key)
+        return client.search(
+            {
+                "engine": "google_ai_mode",
+                "q": query,
+            }
+        )
+
+    def _extract_tavily_context(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """
+        Map Tavily payload into the Tavily-specific response contract.
+
+        Return only:
+          - answer: Tavily's AI-generated summary
+          - results: list of {url, title, content}
+        
+        Normalize whitespace/RTL artifacts only (no truncation).
+        """
+        normalized_results: list[dict[str, str]] = []
+
+        answer = _normalize_web_text(str(payload.get("answer", "")).strip())
+
+        results = payload.get("results")
+        if isinstance(results, list):
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+
+                title = _normalize_web_text(str(item.get("title", "")).strip())
+                url = str(item.get("url", "")).strip()
+                content = _normalize_web_text(str(item.get("content", "")).strip())
+
+                normalized_results.append(
+                    {
+                        "url": url,
+                        "title": title,
+                        "content": content,
+                    }
+                )
+
+        return {
+            "answer": answer,
+            "results": normalized_results,
+        }
+
+    def _search_tavily(self, query: str, key: str) -> dict[str, Any]:
+        """Call Tavily search API and normalize response shape."""
+        if TavilyClient is None:
+            raise RuntimeError("tavily-python package is not installed")
+
+        rewritten_query = self._rewrite_tavily_query(query)
+        client = TavilyClient(api_key=key)
+        payload = client.search(
+            query=rewritten_query,
+            search_depth="basic",
+            topic="general",
+            max_results=_TAVILY_MAX_RESULTS,
+            include_answer="advanced",
+            include_raw_content=None,
+            chunks_per_source=4,
+        )
+        if not isinstance(payload, dict):
+            return {"answer": "", "results": []}
+        return self._extract_tavily_context(payload)
+
+    @staticmethod
+    def _normalize_query_whitespace(query: str) -> str:
+        """Collapse whitespace to reduce query length noise."""
+        return re.sub(r"\s+", " ", str(query or "")).strip()
+
+    @staticmethod
+    def _hard_trim_to_limit(text: str, limit: int) -> str:
+        """Trim text to limit with best-effort word-boundary preservation."""
+        value = str(text or "").strip()
+        if len(value) <= limit:
+            return value
+
+        shortened = value[:limit].rstrip()
+        if " " in shortened:
+            shortened = shortened.rsplit(" ", 1)[0].rstrip()
+        if shortened:
+            return shortened
+        return value[:limit].rstrip()
+
+    def _get_rewrite_llm(self):
+        """Lazily initialize LLM for query rewrite fallback."""
+        if self._rewrite_llm_init_attempted:
+            return self._rewrite_llm
+
+        self._rewrite_llm_init_attempted = True
+        try:
+            from app.agents.llm_provider import build_llm
+
+            self._rewrite_llm = build_llm(get_settings())
+            logger.info("[web_search] tavily rewrite LLM initialized")
+        except Exception as exc:  # noqa: BLE-001
+            logger.warning(f"[web_search] tavily rewrite LLM unavailable: {exc}")
+            self._rewrite_llm = None
+
+        return self._rewrite_llm
+
+    def _rewrite_query_with_llm(self, query: str) -> str:
+        """Rewrite long query using LLM while preserving core legal meaning."""
+        llm = self._get_rewrite_llm()
+        if llm is None:
+            return self._hard_trim_to_limit(query, _TAVILY_MAX_QUERY_CHARS)
+
+        prompt = (
+            "Bạn là bộ rút gọn truy vấn cho web search pháp lý.\n"
+            f"Hãy viết lại câu hỏi dưới {_TAVILY_MAX_QUERY_CHARS} ký tự, rõ nghĩa, giữ các từ khóa pháp lý chính, số điều/khoản/số văn bản nếu có.\n"
+            "Không thêm giải thích. Chỉ trả về truy vấn đã rút gọn.\n\n"
+            f"Câu hỏi gốc:\n{query}"
+        )
+
+        try:
+            response = llm.invoke([{"role": "user", "content": prompt}])
+            content = response.content
+            if isinstance(content, list):
+                rewritten = "".join(
+                    block.get("text", "")
+                    for block in content
+                    if isinstance(block, dict)
+                )
+            else:
+                rewritten = str(content)
+
+            rewritten = self._normalize_query_whitespace(rewritten)
+            if not rewritten:
+                return self._hard_trim_to_limit(query, _TAVILY_MAX_QUERY_CHARS)
+
+            return self._hard_trim_to_limit(rewritten, _TAVILY_MAX_QUERY_CHARS)
+        except Exception as exc:  # noqa: BLE-001
+            logger.warning(f"[web_search] tavily rewrite LLM failed: {exc}")
+            return self._hard_trim_to_limit(query, _TAVILY_MAX_QUERY_CHARS)
+
+    def _rewrite_tavily_query(self, query: str) -> str:
+        """
+        3-stage Tavily query handling:
+        1) pass-through when <= 400 chars,
+        2) normalize whitespace and retry,
+        3) LLM rewrite fallback when still over limit.
+        """
+        original = str(query or "").strip()
+        if len(original) <= _TAVILY_MAX_QUERY_CHARS:
+            return original
+
+        normalized_query = self._normalize_query_whitespace(original)
+        if len(normalized_query) <= _TAVILY_MAX_QUERY_CHARS:
+            logger.info(
+                "[web_search] provider=tavily query normalized to fit limit (%s -> %s)",
+                len(original),
+                len(normalized_query),
+            )
+            return normalized_query
+
+        logger.info(
+            "[web_search] provider=tavily query still over limit after normalization (%s -> %s), calling rewrite LLM",
+            len(original),
+            len(normalized_query),
+        )
+        rewritten = self._rewrite_query_with_llm(normalized_query)
+        logger.info(
+            "[web_search] provider=tavily rewritten query length=%s",
+            len(rewritten),
+        )
+        return rewritten
+
     def search_context(self, query: str) -> dict[str, Any]:
         """
-        Run Google AI Mode using the next available key and return both
-        text blocks and merged markdown.
+        Run web search using the next available key and return provider-specific fields.
 
         On 429 the offending key is cooldowned and the call retried with the
         next key.  Returns empty result only when all keys are exhausted.
+        
+        For Tavily: returns {provider, answer, results}
+        For SerpAPI: returns {provider, text_blocks, markdown, references}
         """
         if not self.enabled:
             logger.info("[web_search] skipped: no available keys")
-            return {"text_blocks": [], "markdown": "", "references": []}
+            if self._provider == "tavily":
+                return {
+                    "provider": self._provider,
+                    "answer": "",
+                    "results": [],
+                }
+            else:
+                return {
+                    "provider": self._provider,
+                    "text_blocks": [],
+                    "markdown": "",
+                    "references": [],
+                }
 
         used_keys: list[str] = []
         while True:
@@ -295,40 +521,89 @@ class WebSearchService:
                 time.sleep(1.0)
                 if self._get_key() is None:
                     logger.warning("[web_search] all keys are rate-limited")
-                    return {"text_blocks": [], "markdown": "", "references": []}
+                    if self._provider == "tavily":
+                        return {
+                            "provider": self._provider,
+                            "answer": "",
+                            "results": [],
+                        }
+                    else:
+                        return {
+                            "provider": self._provider,
+                            "text_blocks": [],
+                            "markdown": "",
+                            "references": [],
+                        }
                 continue
 
             if key in used_keys:
                 # We've already tried every key once.
                 logger.warning("[web_search] all keys exhausted after one attempt each")
-                return {"text_blocks": [], "markdown": "", "references": []}
+                if self._provider == "tavily":
+                    return {
+                        "provider": self._provider,
+                        "answer": "",
+                        "results": [],
+                    }
+                else:
+                    return {
+                        "provider": self._provider,
+                        "text_blocks": [],
+                        "markdown": "",
+                        "references": [],
+                    }
             used_keys.append(key)
 
             try:
-                client = serpapi.Client(api_key=key)
-                results: dict[str, Any] = client.search(
-                    {
-                        "engine": "google_ai_mode",
-                        "q": query,
-                    }
-                )
-                blocks = self._extract_text_blocks(results)
-                markdown = self._extract_markdown(results, blocks)
-                references = self._extract_references(results)
+                if self._provider == "tavily":
+                    normalized = self._search_tavily(query, key)
+                    answer = normalized.get("answer", "")
+                    results = normalized.get("results", [])
 
-                logger.info(f"[web_search] got {len(blocks)} text blocks")
-                return {
-                    "text_blocks": blocks,
-                    "markdown": markdown,
-                    "references": references,
-                }
+                    logger.info(
+                        f"[web_search] provider={self._provider} got {len(results)} results with answer"
+                    )
+                    return {
+                        "provider": self._provider,
+                        "answer": answer,
+                        "results": results,
+                    }
+                else:
+                    search_results = self._search_serpapi(query, key)
+                    blocks = self._extract_text_blocks(search_results)
+                    markdown = self._extract_markdown(search_results, blocks)
+                    references = self._extract_references(search_results)
+
+                    logger.info(
+                        f"[web_search] provider={self._provider} got {len(blocks)} text blocks"
+                    )
+                    return {
+                        "provider": self._provider,
+                        "text_blocks": blocks,
+                        "markdown": markdown,
+                        "references": references,
+                    }
             except Exception as exc:  # noqa: BLE-001
                 if self._is_rate_limit(exc):
                     self._mark_rate_limited(key)
-                    logger.warning(f"[web_search] 429 on key {key[:8]}… — trying next key")
+                    logger.warning(
+                        f"[web_search] provider={self._provider} 429 on key {key[:8]}... trying next key"
+                    )
                     continue
-                logger.warning(f"[web_search] non-rate-limit error: {exc}")
-                return {"text_blocks": [], "markdown": "", "references": []}
+                logger.warning(f"[web_search] provider={self._provider} non-rate-limit error: {exc}")
+                if self._provider == "tavily":
+                    return {
+                        "provider": self._provider,
+                        "answer": "",
+                        "results": [],
+                    }
+                else:
+                    return {
+                        "provider": self._provider,
+                        "text_blocks": [],
+                        "markdown": "",
+                        "references": [],
+                    }
 
     def search_text_blocks(self, query: str) -> list[str]:
         """
