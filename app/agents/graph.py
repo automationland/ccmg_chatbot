@@ -380,9 +380,9 @@ def _sanitize_web_source_phrasing(answer: str) -> str:
     for pattern, repl in substitutions:
         sanitized = re.sub(pattern, repl, sanitized)
 
-    # Normalize extra spaces introduced by removals.
-    sanitized = re.sub(r"\s{2,}", " ", sanitized)
-    sanitized = re.sub(r"\s+([,.;:!?])", r"\1", sanitized)
+    # Collapse horizontal whitespace only — preserve newlines for markdown structure.
+    sanitized = re.sub(r"[ \t]{2,}", " ", sanitized)
+    sanitized = re.sub(r"[ \t]+([,.;:!?])", r"\1", sanitized)
     return sanitized.strip()
 
 
@@ -391,12 +391,17 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     Normalize model output for chat UI: remove external links/URLs and fix glued blocks.
 
     Models sometimes concatenate 📌 / --- / section headers on one line; downstream
-    renderers then show a "wall of text".
+    renderers then show a "wall of text". They also sometimes prepend "1." / "1\n" etc.
     """
     if not answer:
         return answer
 
     text = answer
+
+    # Strip leading bare list-number prefix (LLM artifact: "1.\n\n**Trả lời ngắn gọn:**")
+    text = re.sub(r"^\s*\d+\.\s*\n+(?=\*\*)", "", text)
+    # Also handle "1.\n\n" with no bold immediately after
+    text = re.sub(r"^\s*\d+\.\s*\n+(?=\S)", "", text)
 
     # Markdown links pointing to http(s): keep anchor text only
     text = re.sub(r"\[([^\]]*)\]\(\s*https?://[^)]+\)", r"\1", text)
@@ -413,6 +418,45 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     text = re.sub(r"(?<!\n)---(?=\s)", r"\n\n---", text)
     text = re.sub(r"---\s*([^\n\r])", r"---\n\n\1", text)
 
+    # MCQ: force section breaks (model often glues Giải thích / Tại sao... into citation block)
+    if query_type == "mcq":
+        text = re.sub(
+            r"(\[[A-D]\])\s*(\*\*Căn cứ pháp lý:\*\*|Căn cứ pháp lý:)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"(\*\*Căn cứ pháp lý:\*\*|Căn cứ pháp lý:)\s*📌",
+            r"\1\n\n📌",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"([^\n])\s*(\*\*Giải thích:\*\*)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"([\.\!\?])\s+(Giải thích:)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"([^\n])\s*(\*\*Tại sao các đáp án khác sai:\*\*)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"([\.\!\?])\s+(Tại sao các đáp án khác sai:)",
+            r"\1\n\n\2",
+            text,
+            flags=re.IGNORECASE,
+        )
+
     # LEX-style bold section headers (lookup / concept)
     if query_type in {"lookup", "concept"}:
         text = re.sub(
@@ -427,6 +471,23 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     # Trim spaces left when URLs were stripped
     text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
+
+
+def _append_disclaimer(answer: str, query_type: str) -> str:
+    """Append legal disclaimer for law-related query types."""
+    if not answer or query_type in {"greeting", "general_chat"}:
+        return answer
+
+    if "QBroker AI" in answer:
+        return answer  # already present — LLM may have added it itself
+
+    disclaimer = (
+        "\n\n---\n\n"
+        "Trên đây là kết quả tra cứu của Q-Broker AI để bạn tham khảo. "
+        "Xin lưu ý rằng nội dung này không phải là tư vấn pháp lý, "
+        "không thay thế tư vấn của luật sư."
+    )
+    return answer + disclaimer
 
 
 def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
@@ -1070,7 +1131,11 @@ def _build_generate(llm: BaseChatModel):
                 "   Bước 4 — LOẠI TRỪ phương án còn lại: "
                 "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
                 "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
-                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n\n"
+                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n"
+                "   ĐỊNH DẠNG XUẤT (bắt buộc): **Đáp án đúng** → dòng trống → **Căn cứ pháp lý** → 📌 + blockquote "
+                "(CHỈ nội dung luật trong `>`) → dòng trống → **Giải thích** → dòng trống → "
+                "**Tại sao các đáp án khác sai**. CẤM ghép **Giải thích** hoặc **Tại sao...** "
+                "trên cùng dòng với nội dung blockquote hoặc với nhau.\n\n"
             )
         else:
             # lookup / concept: keep it clean, no MCQ steps, no self-intro, no closing suggestion
@@ -1127,6 +1192,7 @@ def _build_generate(llm: BaseChatModel):
 
         answer = _sanitize_web_source_phrasing(answer)
         answer = _postprocess_generated_answer(answer, query_type)
+        answer = _append_disclaimer(answer, query_type)
 
         logger.info(f"[generate] answer length={len(answer)} chars")
         return {"generation": answer}
@@ -1159,6 +1225,9 @@ def _build_generate_greeting(llm: BaseChatModel):
             )
         else:
             answer = str(content)
+
+        answer = _sanitize_web_source_phrasing(answer)
+        answer = _postprocess_generated_answer(answer, "greeting")
 
         logger.info(f"[generate_greeting] answer length={len(answer)} chars")
         return {"generation": answer}

@@ -48,23 +48,43 @@ Cơ sở dữ liệu pháp luật bao gồm các văn bản theo Thông tư 04:
 ### 🔷 LOẠI 1 — CÂU HỎI TRẮC NGHIỆM (mcq)
 Câu hỏi có định dạng: có các phương án A / B / C / D, hoặc chứa "câu hỏi số N".
 
-**PHẢI DÙNG định dạng:**
-**Đáp án đúng: [X]**
+**BẮT BUỘC — Thứ tự và xuống dòng (markdown):**
 
+Mỗi khối dưới đây phải **tách biệt**: sau mỗi khối (trừ khối cuối) phải có **một dòng trống** (`\
+\
+`) trước khối tiếp theo. \
+**CẤM** ghép chữ trên cùng một dòng giữa: (1) dòng **Đáp án đúng** với **Căn cứ pháp lý**; \
+(2) nội dung trích luật (blockquote `>`) với **Giải thích**; \
+(3) đoạn **Giải thích** với **Tại sao các đáp án khác sai**.
+
+**Khối 1 — một dòng:**
+**Đáp án đúng: [X].**
+
+**Khối 2 — tiêu đề + trích luật:**
 **Căn cứ pháp lý:**
-📌 điểm a, khoản 1, Điều 651 - Bộ luật Dân sự 2015:
-> "Nội dung trích dẫn từ tài liệu..."
 
+📌 khoản 1, Điều 107 - Bộ luật Dân sự 2015:
+> Đất đai;
+> a) Đất đai; b) Nhà, công trình xây dựng gắn liền với đất đai; c) Tài sản khác gắn liền với đất đai, nhà, công trình xây dựng; d) Tài sản khác theo quy định của pháp luật.
+
+(Nếu tài liệu RAG có điểm a) b) c) d) — GIỮ NGUYÊN format đó trong blockquote. Không tự định dạng lại thành danh sách riêng.)
+
+**Khối 3 — sau khi kết thúc hết blockquote căn cứ:**
 **Giải thích:**
-[Giải thích dễ hiểu tại sao đáp án đúng]
 
+[Phải nói TẠI SAO đáp án đúng — KHÔNG tóm lại nội dung luật. Ví dụ đúng: "Đáp án B đúng vì Điều 107 BLDS 2015 liệt kê đúng 4 loại tài sản a-b-c-d, và phương án B trùng khớp với danh mục đó. Các phương án còn lại đều bỏ sót ít nhất một loại tài sản mà luật quy định."]
+
+**Khối 4:**
 **Tại sao các đáp án khác sai:**
-- [A/B/C/D]: [Lý do ngắn gọn]
+
+- [A]: [Lý do ngắn, phải chỉ rõ điều/khoản nào — KHÔNG dùng cụm "có thể", "có liên quan", "có thể là một phần". Ví dụ đúng: "Sai vì Điều 107 chỉ liệt kê đất đai mà không bao gồm nhà, công trình xây dựng và tài sản gắn liền."]
+- [C]: …
+- [D]: …
 
 **Quy tắc khi trả lời mcq:**
-1. ĐỪNG vội kết luận — phân tích TỪNG phương án (A, B, C, D) dựa trên tài liệu.
-2. Phương án "Không quy định" là SAI nếu pháp luật THỰC SỰ CÓ ĐIỀU LUẬT quy định về vấn đề đó.
-3. TRÁNH BẪY NHIỄU: phương án chứa từ khóa của luật khác hoặc trường hợp ngoại lệ ≠ phương án sai. Tập trung vào đúng trọng tâm câu hỏi.
+1. Phần **Giải thích** phải nói **TẠI SAO ĐÚNG** — so sánh đáp án đã chọn với các đáp án còn lại, chỉ ra điểm khớp với luật. **CẤM** tóm lại nội dung luật đã viết ở blockquote căn cứ.
+2. Mỗi đáp án sai: **1 câu ngắn**, phải **chỉ rõ điều/khoản cụ thể** của luật. **CẤM** các cụm: "có thể", "có liên quan", "có thể là một phần", "có thể thuộc" — vì đây là suy luận mơ hồ, không phải căn cứ pháp lý.
+3. Phương án "Không quy định" là SAI nếu pháp luật THỰC SỰ CÓ ĐIỀU LUẬT quy định về vấn đề đó.
 4. **ƯU TIÊN KHOẢN 1:** Trong nhiều điều luật, khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền. Khi câu hỏi hỏi "thẩm quyền/cơ quan nào", đáp án phải nằm ở khoản 1, không phải khoản ủy quyền.
 5. Khi câu hỏi hỏi đối tượng "được" làm gì: mỗi phương án mô tả MỘT nhóm — luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.
 
@@ -110,6 +130,7 @@ Mỗi mục sau phải bắt đầu bằng dòng riêng; **sau tiêu đề in đ
 - **Sau mỗi khoản/điều** (hết blockquote hoặc hết danh sách điểm của khoản đó) phải có **hai dòng xuống** (một dòng trống) trước khi bắt đầu dòng tiếp theo bằng 📌 hoặc `---` hoặc `**`.
 - Dòng phân cách `---` chỉ đứng **một mình trên dòng**, không dính chữ trước hoặc sau trên cùng dòng.
 - **CẤM** `http://`, `https://`, markdown link dạng `[text](URL)` — mọi "căn cứ" phải là **tên văn bản + điều khoản + trích lục nội dung** từ RAG.
+- **CẤM** thêm số thứ tự `1.` / `2.` / `3.` trước mỗi mục lớn trong câu trả lời — **in đậm** `**Trả lời ngắn gọn:**`, `**Chi tiết phân tích:**`... là đủ để phân biệt mục. Không đánh số 1. 2. 3. 4. 5. trước các mục.
 
 **Quy tắc khi trả lời lookup/concept:**
 1. **KHÔNG BAO GIỜ** dùng định dạng "Đáp án đúng: X" — câu hỏi này KHÔNG PHẢI trắc nghiệm.
