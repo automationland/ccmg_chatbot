@@ -465,23 +465,23 @@ if page == "Chat Assistant":
 
     # Render sau cùng để luôn lấy dữ liệu mới nhất (bao gồm câu trả lời vừa nhận).
     law_summary = collect_law_summary(st.session_state["chat_history"])
-    with st.popover(f"📚 Luật đã tìm ({len(law_summary)})", use_container_width=False):
-        if not law_summary:
-            st.info("Chưa có dữ liệu luật được truy xuất trong phiên chat này.")
-        else:
-            st.caption("Bấm lại nút để đóng popup.")
-            st.caption("Dữ liệu tổng hợp từ citations và fallback nội dung trả lời.")
-            for idx, law in enumerate(law_summary, start=1):
-                title = law.get("law_title") or "Nguồn chưa rõ"
-                law_no = law.get("law_no") or "N/A"
-                law_id = law.get("law_id") or "N/A"
-                hits = law.get("hits", 0)
-                citation_count = law.get("citation_count", 0)
+    # with st.popover(f"📚 Luật đã tìm ({len(law_summary)})", use_container_width=False):
+    #     if not law_summary:
+    #         st.info("Chưa có dữ liệu luật được truy xuất trong phiên chat này.")
+    #     else:
+    #         st.caption("Bấm lại nút để đóng popup.")
+    #         st.caption("Dữ liệu tổng hợp từ citations và fallback nội dung trả lời.")
+    #         for idx, law in enumerate(law_summary, start=1):
+    #             title = law.get("law_title") or "Nguồn chưa rõ"
+    #             law_no = law.get("law_no") or "N/A"
+    #             law_id = law.get("law_id") or "N/A"
+    #             hits = law.get("hits", 0)
+    #             citation_count = law.get("citation_count", 0)
 
-                st.markdown(f"**{idx}. {title}**")
-                st.caption(
-                    f"law_id: {law_id} | law_no: {law_no} | lượt xuất hiện: {hits} | điều khoản: {citation_count}"
-                )
+    #             st.markdown(f"**{idx}. {title}**")
+    #             st.caption(
+    #                 f"law_id: {law_id} | law_no: {law_no} | lượt xuất hiện: {hits} | điều khoản: {citation_count}"
+    #             )
 
 # ==========================================
 # Page: Search Documents
