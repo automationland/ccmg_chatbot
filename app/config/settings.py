@@ -71,6 +71,14 @@ class Settings(BaseSettings):
     mongodb_database: str = None
     mongodb_chat_collection: str = "chat_sessions"
     mongodb_timeout_ms: int = 5000
+    mongodb_qa_collection: str = "qa_collection"
+    mongodb_query_log_collection: str = "query_log"
+
+    # QA Search
+    qdrant_qa_collection: str = "ccmg_qa"
+    qa_top_k: int = 3
+    qa_score_threshold: float = 0.92
+    qa_context_threshold: float = 0.75
 
     # Application Settings
     app_name: str = "RAG Chatbot"

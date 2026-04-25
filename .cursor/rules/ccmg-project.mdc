@@ -126,7 +126,7 @@ pytest tests/test_qdrant_filter.py -v -s  # integration (needs Qdrant)
 - **Session ID:** MongoDB ObjectId (24 hex chars). UUID bị reject.
 - **Chunk ID:** `{law_id}-D{article_no}[-K{clause_no}[-{point_letter}]]`
 - **Point ID Qdrant:** `UUID5(chunk_id)` — idempotent upload.
-- **Embedding model:** `minhquan6203/paraphrase-vietnamese-law` (768-dim). Đổi model = re-embed ALL data.
+- **Embedding model:** `BAAI/bge-m3` (768-dim). Đổi model = re-embed ALL data.
 - **LLM swap:** Chỉ đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code.
 - **Singleton:** `@lru_cache()` — không new instance mỗi request.
 - **Ngôn ngữ response:** Chatbot trả lời bằng tiếng Việt.

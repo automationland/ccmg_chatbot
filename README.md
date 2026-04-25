@@ -206,7 +206,7 @@ pip install -r requirements.txt
 
 ## Cấu hình biến môi trường (`.env`)
 
-Tạo file `.env` tại thư mục root và khai báo thông số bắt buộc:
+Sao chép từ file mẫu: `cp .env.example .env`, sau đó điền các giá trị thực tế.
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key
@@ -220,6 +220,8 @@ MONGODB_URL=mongodb://localhost:27017
 MONGODB_DATABASE=ccmg_chatbot
 MONGODB_CHAT_COLLECTION=chat_sessions
 MONGODB_TIMEOUT_MS=5000
+MONGODB_QA_COLLECTION=qa_collection
+MONGODB_QUERY_LOG_COLLECTION=query_log
 
 APP_NAME=CCMG AI Chatbot
 APP_VERSION=1.0.0
@@ -227,7 +229,7 @@ DEBUG=True
 HOST=0.0.0.0
 PORT=8000
 
-EMBEDDING_MODEL=minhquan6203/paraphrase-vietnamese-law
+EMBEDDING_MODEL=BAAI/bge-m3
 EMBEDDING_DEVICE=cpu
 EMBEDDING_BATCH_SIZE=16
 TOP_K=5
@@ -246,6 +248,13 @@ SERPAPI_API_KEYS=
 # Tavily keys (use one of the two forms below)
 TAVILY_API_KEY=
 TAVILY_API_KEYS=
+# ==================== QA Search (Layer 1 Retrieval) ====================
+QDRANT_QA_COLLECTION=ccmg_qa   # Qdrant collection name for curated QA pairs
+QA_TOP_K=3                     # Max QA results per query
+QA_SCORE_THRESHOLD=0.92        # Score >= threshold → return QA answer directly
+QA_CONTEXT_THRESHOLD=0.75      # Score >= threshold → use QA as RAG context
+MONGODB_QA_COLLECTION=qa_collection
+MONGODB_QUERY_LOG_COLLECTION=query_log
 ```
 
 ## Khởi chạy service

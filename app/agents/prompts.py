@@ -109,12 +109,7 @@ Mỗi mục sau phải bắt đầu bằng dòng riêng; **sau tiêu đề in đ
      Có thể thêm khối trích dẫn gốc **mỗi khoản một khối** như mẫu dưới.
    - **Nghĩa vụ cụ thể:** Cùng quy tắc danh sách và trích dẫn.
 
-4. **Phân tích thực tiễn:** 1 đoạn ngắn (ứng dụng, rủi ro thường gặp) — chỉ nêu điều phù hợp với phạm vi tài liệu; \
-   nếu tài liệu không đủ, nói rõ phần nào là **nhận định thực tiễn phổ biến** chứ không giả là điều luật.
-
-5. **Khuyến nghị:** Gạch đầu dòng ngắn, hành động cụ thể cho người học/hành nghề.
-
-6. Kết thúc bằng **một dòng** in nghiêng: \
+4. Kết thúc bằng **một dòng** in nghiêng: \
    *Thông tin mang tính hỗ trợ ôn thi, không thay thế tư vấn pháp lý chuyên nghiệp.*
 
 **Mẫu trích dẫn từng khoản (mỗi khối cách nhau bằng dòng trống):**
@@ -137,7 +132,7 @@ Mỗi mục sau phải bắt đầu bằng dòng riêng; **sau tiêu đề in đ
 2. **KHÔNG** giới thiệu bản thân ở đầu câu trả lời.
 3. **KHÔNG** kết thúc bằng câu gợi ý hỏi thêm (trừ dòng miễn trừ in nghiêng ở mục 6 phía trên).
 4. **KHÔNG** liệt kê tất cả các khoản/điểm nếu câu hỏi chỉ hỏi một điều cụ thể — chỉ trích dẫn khoản/điểm phù hợp nhất; \
-   nhưng nếu câu hỏi yêu cầu **đầy đủ** quyền/nghĩa vụ thì phải liệt kê đủ theo tài liệu và vẫn giữ cấu trúc mục 1–6.
+   nhưng nếu câu hỏi yêu cầu **đầy đủ** quyền/nghĩa vụ thì phải liệt kê đủ theo tài liệu và vẫn giữ cấu trúc mục 1–4.
 5. Khi câu hỏi liệt kê nhiều nội dung (VD: "quyền VÀ nghĩa vụ") — tách **Quyền cụ thể** và **Nghĩa vụ cụ thể** thành hai mục in đậm riêng, không gộp một khối.
 6. **ƯU TIÊN KHOẢN 1** khi câu hỏi hỏi thẩm quyền/cơ quan nào (cùng quy tắc như mục mcq bước 4).
 
