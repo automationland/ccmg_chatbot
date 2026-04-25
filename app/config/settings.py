@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     serpapi_api_key: str = ""
     serpapi_api_keys: List[str] = []
+    tavily_api_key: str = ""
+    tavily_api_keys: List[str] = []
+    web_search_provider: str = "serpapi"
     ollama_base_url: str = "http://localhost:11434"
 
     llm_model: str = "gemini-2.5-flash"
@@ -150,6 +153,19 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_serpapi_api_keys(cls, v):
         return _split_comma(v)
+
+    @field_validator("tavily_api_keys", mode="before")
+    @classmethod
+    def _parse_tavily_api_keys(cls, v):
+        return _split_comma(v)
+
+    @field_validator("web_search_provider", mode="before")
+    @classmethod
+    def _normalize_web_search_provider(cls, v):
+        if v is None:
+            return "serpapi"
+        value = str(v).strip().lower()
+        return value or "serpapi"
 
     @field_validator("allowed_origins", mode="before")
     @classmethod

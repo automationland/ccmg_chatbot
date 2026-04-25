@@ -238,6 +238,16 @@ TEMPERATURE=0.7
 LOG_LEVEL=INFO
 LAW_CHUNK_NAMESPACE=12345678-1234-5678-1234-567812345678
 
+# Web search provider: serpapi | tavily
+WEB_SEARCH_PROVIDER=serpapi
+
+# SerpAPI keys (use one of the two forms below)
+SERPAPI_API_KEY=
+SERPAPI_API_KEYS=
+
+# Tavily keys (use one of the two forms below)
+TAVILY_API_KEY=
+TAVILY_API_KEYS=
 # ==================== QA Search (Layer 1 Retrieval) ====================
 QDRANT_QA_COLLECTION=ccmg_qa   # Qdrant collection name for curated QA pairs
 QA_TOP_K=3                     # Max QA results per query

@@ -330,21 +330,41 @@ if page == "Chat Assistant":
                         st.markdown(f"**[{idx}] {label}**")
                         st.caption(cit.get("content", "")[:300] + "...")
             if msg.get("web_context") or msg.get("web_context_markdown"):
-                with st.expander("🌐 Tham khảo web (SerpAPI AI Mode)"):
-                    web_markdown = strip_web_references(str(msg.get("web_context_markdown", "") or "").strip())
-                    if web_markdown:
-                        st.markdown(web_markdown)
+                web_provider = msg.get("web_provider", "serpapi")
+                provider_badge = "🔹 Tavily AI" if web_provider == "tavily" else "🔷 SerpAPI"
+                provider_desc = "Tham khảo web (Tavily AI)" if web_provider == "tavily" else "Tham khảo web (SerpAPI AI Mode)"
+                
+                with st.expander(f"🌐 {provider_desc} — {provider_badge}"):
+                    if web_provider == "tavily" and msg.get("web_context"):
+                        # Tavily: First block is answer, rest are results
+                        web_context = msg.get("web_context", [])
+                        st.markdown("**📝 AI Answer:**")
+                        if web_context:
+                            st.markdown(web_context[0])
+                        
+                        if len(web_context) > 1:
+                            st.markdown("---")
+                            st.markdown("**📰 Kết quả liên quan:**")
+                            for idx, block in enumerate(web_context[1:], start=1):
+                                st.markdown(f"**{idx}.** {block[:500]}{'...' if len(block) > 500 else ''}")
                     else:
-                        for idx, block in enumerate(msg.get("web_context", []), start=1):
-                            st.markdown(f"- {block}")
+                        # SerpAPI: Use markdown format
+                        web_markdown = strip_web_references(str(msg.get("web_context_markdown", "") or "").strip())
+                        if web_markdown:
+                            st.markdown(web_markdown)
+                        else:
+                            for idx, block in enumerate(msg.get("web_context", []), start=1):
+                                st.markdown(f"- {block}")
             web_references = _normalize_web_references(msg.get("web_references", []))
             if web_references:
-                with st.expander("🔗 Nguồn web"):
+                web_provider = msg.get("web_provider", "serpapi")
+                provider_label = "Tavily Web" if web_provider == "tavily" else "Web"
+                with st.expander(f"🔗 Nguồn {provider_label}"):
                     for idx, ref in enumerate(web_references, start=1):
                         title = ref.get("title") or "Nguồn web"
-                        source = ref.get("source") or "Nguồn không rõ"
-                        st.markdown(f"{idx}. [{title}]({ref['link']})")
-                        st.caption(source)
+                        source = ref.get("source") or "Web"
+                        st.markdown(f"**{idx}. [{title}]({ref['link']})**")
+                        st.caption(f"Nguồn: {source}")
 
     pending = st.session_state.pop("_pending_question", None)
     prompt = st.chat_input("Nhập câu hỏi ôn thi của bạn...")
@@ -370,6 +390,7 @@ if page == "Chat Assistant":
                     data = response.json()
                     answer = data.get("answer", "Không có câu trả lời.")
                     citations = data.get("sources", [])
+                    web_provider = data.get("web_provider", "serpapi")
                     web_context = data.get("web_context", [])
                     web_context_markdown = strip_web_references(
                         str(data.get("web_context_markdown", "") or "").strip()
@@ -392,25 +413,43 @@ if page == "Chat Assistant":
                                 st.caption(cit.get("content", "")[:300] + "...")
 
                     if web_context or web_context_markdown:
-                        with st.expander("🌐 Tham khảo web (SerpAPI AI Mode)"):
-                            if web_context_markdown:
+                        provider_badge = "🔹 Tavily AI" if web_provider == "tavily" else "🔷 SerpAPI"
+                        provider_desc = "Tham khảo web (Tavily AI)" if web_provider == "tavily" else "Tham khảo web (SerpAPI AI Mode)"
+                        
+                        with st.expander(f"🌐 {provider_desc} — {provider_badge}"):
+                            if web_provider == "tavily" and web_context:
+                                # Tavily: First block is answer, rest are results
+                                st.markdown("**📝 AI Answer:**")
+                                if web_context:
+                                    st.markdown(web_context[0])
+                                
+                                if len(web_context) > 1:
+                                    st.markdown("---")
+                                    st.markdown("**📰 Kết quả liên quan:**")
+                                    for idx, block in enumerate(web_context[1:], start=1):
+                                        st.markdown(f"**{idx}.** {block[:500]}{'...' if len(block) > 500 else ''}")
+                            elif web_context_markdown:
+                                # SerpAPI: Use markdown format
                                 st.markdown(web_context_markdown)
                             else:
+                                # Fallback: Display text blocks
                                 for idx, block in enumerate(web_context, start=1):
                                     st.markdown(f"- {block}")
 
                     if web_references:
-                        with st.expander("🔗 Nguồn web"):
+                        provider_label = "Tavily Web" if web_provider == "tavily" else "Web"
+                        with st.expander(f"🔗 Nguồn {provider_label}"):
                             for idx, ref in enumerate(web_references, start=1):
                                 title = ref.get("title") or "Nguồn web"
-                                source = ref.get("source") or "Nguồn không rõ"
-                                st.markdown(f"{idx}. [{title}]({ref['link']})")
-                                st.caption(source)
+                                source = ref.get("source") or "Web"
+                                st.markdown(f"**{idx}. [{title}]({ref['link']})**")
+                                st.caption(f"Nguồn: {source}")
 
                     st.session_state["chat_history"].append({
                         "role": "assistant",
                         "content": answer,
                         "citations": citations,
+                        "web_provider": web_provider,
                         "web_context": web_context,
                         "web_context_markdown": web_context_markdown,
                         "web_references": web_references,
@@ -426,23 +465,23 @@ if page == "Chat Assistant":
 
     # Render sau cùng để luôn lấy dữ liệu mới nhất (bao gồm câu trả lời vừa nhận).
     law_summary = collect_law_summary(st.session_state["chat_history"])
-    with st.popover(f"📚 Luật đã tìm ({len(law_summary)})", use_container_width=False):
-        if not law_summary:
-            st.info("Chưa có dữ liệu luật được truy xuất trong phiên chat này.")
-        else:
-            st.caption("Bấm lại nút để đóng popup.")
-            st.caption("Dữ liệu tổng hợp từ citations và fallback nội dung trả lời.")
-            for idx, law in enumerate(law_summary, start=1):
-                title = law.get("law_title") or "Nguồn chưa rõ"
-                law_no = law.get("law_no") or "N/A"
-                law_id = law.get("law_id") or "N/A"
-                hits = law.get("hits", 0)
-                citation_count = law.get("citation_count", 0)
+    # with st.popover(f"📚 Luật đã tìm ({len(law_summary)})", use_container_width=False):
+    #     if not law_summary:
+    #         st.info("Chưa có dữ liệu luật được truy xuất trong phiên chat này.")
+    #     else:
+    #         st.caption("Bấm lại nút để đóng popup.")
+    #         st.caption("Dữ liệu tổng hợp từ citations và fallback nội dung trả lời.")
+    #         for idx, law in enumerate(law_summary, start=1):
+    #             title = law.get("law_title") or "Nguồn chưa rõ"
+    #             law_no = law.get("law_no") or "N/A"
+    #             law_id = law.get("law_id") or "N/A"
+    #             hits = law.get("hits", 0)
+    #             citation_count = law.get("citation_count", 0)
 
-                st.markdown(f"**{idx}. {title}**")
-                st.caption(
-                    f"law_id: {law_id} | law_no: {law_no} | lượt xuất hiện: {hits} | điều khoản: {citation_count}"
-                )
+    #             st.markdown(f"**{idx}. {title}**")
+    #             st.caption(
+    #                 f"law_id: {law_id} | law_no: {law_no} | lượt xuất hiện: {hits} | điều khoản: {citation_count}"
+    #             )
 
 # ==========================================
 # Page: Search Documents

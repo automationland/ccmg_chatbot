@@ -204,7 +204,8 @@ class CCMGState(TypedDict):
     docs_relevant: bool
     retrieval_retry: int
     request_filters: dict          # metadata filters passed from ChatRequest
-    web_text_blocks: list[str]     # external context from SerpAPI AI mode
+    web_provider: str              # "serpapi" or "tavily"
+    web_text_blocks: list[str]     # external context from web search
     web_markdown: str              # merged web context markdown
     web_references: list[dict[str, str]]  # compact web reference list for UI
     conversation_summary: str      # rolling LLM-generated summary
@@ -814,7 +815,7 @@ def retrieve(state: CCMGState) -> dict:
 
 
 def retrieve_rag_and_web_context(state: CCMGState) -> dict:
-    """Run RAG retrieval and SerpAPI AI mode in parallel, then merge outputs."""
+    """Run RAG retrieval and web search in parallel, then merge outputs."""
     query = state["query"]
     query_type = state.get("query_type", "")
     web_service = get_web_search_service()
@@ -834,44 +835,75 @@ def retrieve_rag_and_web_context(state: CCMGState) -> dict:
             logger.warning(f"[retrieve:rag] failed: {exc}")
             rag_payload = {"retrieved_docs": []}
 
+        web_provider = "serpapi"
         web_blocks: list[str] = []
         web_markdown = ""
         web_references: list[dict[str, str]] = []
         if web_future is not None:
             try:
                 web_payload = web_future.result() or {}
-                raw_blocks = web_payload.get("text_blocks", [])
-                web_markdown = str(web_payload.get("markdown", "") or "").strip()
-                raw_refs = web_payload.get("references", [])
-                web_blocks = [
-                    block.strip()[:WEB_MAX_BLOCK_CHARS]
-                    for block in raw_blocks[:WEB_MAX_TEXT_BLOCKS]
-                    if isinstance(block, str) and block.strip()
-                ]
-                if isinstance(raw_refs, list):
-                    for ref in raw_refs[:20]:
-                        if not isinstance(ref, dict):
-                            continue
-                        link = str(ref.get("link", "") or "").strip()
-                        if not link:
-                            continue
-                        web_references.append(
-                            {
-                                "index": str(ref.get("index", "") or "").strip(),
-                                "title": str(ref.get("title", "") or "").strip(),
-                                "source": str(ref.get("source", "") or "").strip(),
-                                "link": link,
-                            }
-                        )
+                web_provider = web_payload.get("provider", "serpapi")
+
+                if web_provider == "tavily":
+                    # Tavily returns answer and results
+                    answer = str(web_payload.get("answer", "") or "").strip()
+                    results = web_payload.get("results", [])
+                    
+                    # Build blocks from answer + content from results
+                    if answer:
+                        web_blocks.append(answer)
+                    
+                    for result in results:
+                        if isinstance(result, dict) and len(web_blocks) < WEB_MAX_TEXT_BLOCKS:
+                            content = str(result.get("content", "") or "").strip()
+                            if content:
+                                web_blocks.append(content)
+                            
+                            # Build references from results
+                            url = str(result.get("url", "") or "").strip()
+                            title = str(result.get("title", "") or "").strip()
+                            if url:
+                                web_references.append({
+                                    "index": str(len(web_references) + 1),
+                                    "title": title,
+                                    "source": "web",
+                                    "link": url,
+                                })
+                else:
+                    # SerpAPI returns text_blocks, markdown, references
+                    raw_blocks = web_payload.get("text_blocks", [])
+                    web_markdown = str(web_payload.get("markdown", "") or "").strip()
+                    raw_refs = web_payload.get("references", [])
+                    web_blocks = [
+                        block.strip()[:WEB_MAX_BLOCK_CHARS]
+                        for block in raw_blocks[:WEB_MAX_TEXT_BLOCKS]
+                        if isinstance(block, str) and block.strip()
+                    ]
+                    if isinstance(raw_refs, list):
+                        for ref in raw_refs[:20]:
+                            if not isinstance(ref, dict):
+                                continue
+                            link = str(ref.get("link", "") or "").strip()
+                            if not link:
+                                continue
+                            web_references.append(
+                                {
+                                    "index": str(ref.get("index", "") or "").strip(),
+                                    "title": str(ref.get("title", "") or "").strip(),
+                                    "source": str(ref.get("source", "") or "").strip(),
+                                    "link": link,
+                                }
+                            )
             except Exception as exc:
                 logger.warning(f"[retrieve:web] failed: {exc}")
 
     logger.info(
         f"[retrieve:parallel] rag_docs={len(rag_payload.get('retrieved_docs', []))} "
-        f"| web_blocks={len(web_blocks)}"
+        f"| web_blocks={len(web_blocks)} | provider={web_provider}"
     )
     return {
         "retrieved_docs": rag_payload.get("retrieved_docs", []),
+        "web_provider": web_provider,
         "web_text_blocks": web_blocks,
         "web_markdown": web_markdown,
         "web_references": web_references,
