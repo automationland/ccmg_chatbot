@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Province Mapping — 63 → 34</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/css/tom-select.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box }
+:root { --bg:#0f1117; --surface:#1a1d27; --card:#222639; --border:#2d3148; --accent:#6c5ce7; --accent2:#a29bfe; --green:#00b894; --red:#d63031; --orange:#fdcb6e; --text:#e4e6f0; --text2:#8b8fa3; --radius:12px }
+body { font-family:'Inter',sans-serif; background:var(--bg); color:var(--text); min-height:100vh }
+.container { max-width:1200px; margin:0 auto; padding:20px }
+
+/* TomSelect Dark Mode Overrides */
+.ts-control { background: var(--surface) !important; border-color: var(--border) !important; color: var(--text) !important; border-radius: var(--radius) !important; padding: 12px 16px !important; }
+.ts-dropdown { background: var(--card) !important; border-color: var(--border) !important; color: var(--text) !important; border-radius: var(--radius) !important; }
+.ts-dropdown .option { color: var(--text) !important; }
+.ts-dropdown .option:hover, .ts-dropdown .option.active { background: var(--accent) !important; color: white !important; }
+.ts-control input { color: var(--text) !important; }
+.ts-control.single .ts-input { color: var(--text) !important; }
+
+/* Header */
+.header{text-align:center;padding:40px 0 30px;background:linear-gradient(135deg,rgba(108,92,231,.15),rgba(0,184,148,.1));border-bottom:1px solid var(--border);margin-bottom:30px;border-radius:0 0 24px 24px}
+.header h1{font-size:2rem;font-weight:800;background:linear-gradient(135deg,var(--accent2),var(--green));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.header p{color:var(--text2);margin-top:8px;font-size:.95rem}
+
+/* Stats bar */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:30px}
+.stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;text-align:center}
+.stat-card .num{font-size:1.8rem;font-weight:800;background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.stat-card .label{font-size:.8rem;color:var(--text2);margin-top:4px}
+
+/* Tabs */
+.tabs{display:flex;gap:8px;margin-bottom:24px;flex-wrap:wrap}
+.tab{padding:10px 20px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--text2);cursor:pointer;font-size:.9rem;font-weight:500;transition:.2s}
+.tab:hover{border-color:var(--accent);color:var(--text)}
+.tab.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+
+/* Panels */
+.panel{display:none}
+.panel.active{display:block}
+
+/* Convert section */
+.convert-box{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:24px;margin-bottom:20px}
+.convert-box h2{font-size:1.1rem;margin-bottom:16px;color:var(--accent2)}
+.select-wrap{position:relative;margin-bottom:16px}
+.select-wrap select{width:100%;padding:14px 16px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:1rem;font-family:inherit;appearance:none;cursor:pointer}
+.select-wrap select:focus{outline:none;border-color:var(--accent)}
+.search-input{width:100%;padding:14px 16px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:1rem;font-family:inherit;margin-bottom:16px}
+.search-input:focus{outline:none;border-color:var(--accent)}
+
+/* Result card */
+.result{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px;margin-top:16px;animation:fadeIn .3s}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.result .arrow{text-align:center;font-size:2rem;color:var(--accent);margin:12px 0}
+.result-item{padding:16px;border-radius:8px;border:1px solid var(--border)}
+.result-item.old{background:rgba(214,48,49,.08);border-color:rgba(214,48,49,.2)}
+.result-item.new{background:rgba(0,184,148,.08);border-color:rgba(0,184,148,.2)}
+.result-item .code{font-size:.75rem;color:var(--text2);margin-bottom:4px}
+.result-item .name{font-size:1.2rem;font-weight:700}
+.result-item.old .name{color:var(--red)}
+.result-item.new .name{color:var(--green)}
+.badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:.75rem;font-weight:600;margin-top:8px}
+.badge.keep{background:rgba(0,184,148,.15);color:var(--green)}
+.badge.merge{background:rgba(108,92,231,.15);color:var(--accent2)}
+.badge.merge_rename{background:rgba(253,203,110,.15);color:var(--orange)}
+
+/* Convert row layout */
+.convert-row{display:flex;align-items:center;gap:16px;margin-bottom:16px}
+.convert-row .col{flex:1}
+.convert-row .col label{display:block;font-size:.8rem;color:var(--text2);margin-bottom:6px;font-weight:600;text-transform:uppercase;letter-spacing:.5px}
+.convert-row .mid{flex:0 0 60px;text-align:center;font-size:2rem;color:var(--accent);padding-top:20px}
+.new-display{width:100%;padding:14px 16px;border-radius:var(--radius);border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:1rem;min-height:48px;display:flex;align-items:center}
+.new-display.has-value{border-color:var(--green);background:rgba(0,184,148,.06)}
+.new-display .placeholder{color:var(--text2)}
+.new-display .value{color:var(--green);font-weight:600}
+.detail-cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+@media(max-width:700px){.convert-row{flex-direction:column}.convert-row .mid{padding:0;font-size:1.5rem}.detail-cards{grid-template-columns:1fr}}
+.siblings{margin-top:12px;padding:12px;background:var(--card);border-radius:8px;font-size:.85rem}
+.siblings .title{color:var(--text2);margin-bottom:6px;font-size:.8rem}
+.siblings .item{color:var(--text);padding:2px 0}
+
+/* Province list */
+.prov-grid{display:flex;flex-direction:column;gap:10px}
+.prov-item-wrapper{background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden;transition:.2s}
+.prov-item-wrapper:hover{border-color:var(--accent)}
+.prov-item{padding:12px 16px;display:flex;justify-content:space-between;align-items:center;cursor:pointer;background:var(--card)}
+.prov-item:hover{background:rgba(255,255,255,0.02)}
+.prov-item .left .code{font-size:.75rem;color:var(--text2)}
+.prov-item .left .name{font-weight:600;font-size:1rem;display:flex;align-items:center;gap:8px}
+.prov-item .right{font-size:.8rem;color:var(--text2);text-align:right}
+.prov-item .right .badge{margin-top:0}
+.children-container{display:none;padding:0 0 12px 24px;border-top:1px solid var(--border);background:var(--surface)}
+.children-container.open{display:block;animation:fadeIn .3s}
+
+.child-item{padding:8px 12px;margin-top:8px;border-radius:6px;background:var(--card);border:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;transition:.2s}
+.child-item:hover{border-color:var(--accent)}
+.child-item .left .code{font-size:.7rem;color:var(--text2)}
+.child-item .left .name{font-weight:500;font-size:.9rem}
+.child-item .right{font-size:.75rem;color:var(--text2)}
+
+/* Mapping table */
+.map-table{width:100%;border-collapse:collapse}
+.map-table th,.map-table td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--border);font-size:.9rem}
+.map-table th{background:var(--card);color:var(--text2);font-weight:600;position:sticky;top:0}
+.map-table tr:hover td{background:rgba(108,92,231,.05)}
+.table-wrap{overflow-x:auto;border-radius:var(--radius);border:1px solid var(--border);max-height: 600px}
+
+/* Ward results */
+.ward-result-row{display:flex;align-items:stretch;gap:0;margin-bottom:12px;border-radius:var(--radius);overflow:hidden;border:1px solid var(--border);animation:fadeIn .3s}
+.ward-result-row .wr-left,.ward-result-row .wr-right{flex:1;padding:14px 16px}
+.ward-result-row .wr-left{background:rgba(214,48,49,.06)}
+.ward-result-row .wr-right{background:rgba(0,184,148,.06)}
+.ward-result-row .wr-mid{flex:0 0 40px;display:flex;align-items:center;justify-content:center;font-size:1.3rem;color:var(--accent);background:var(--card)}
+.ward-result-row .wr-name{font-weight:700;font-size:1rem;margin-bottom:2px}
+.ward-result-row .wr-left .wr-name{color:var(--red)}
+.ward-result-row .wr-right .wr-name{color:var(--green)}
+.ward-result-row .wr-sub{font-size:.8rem;color:var(--text2)}
+.ward-results-list{margin-top:16px}
+@media(max-width:700px){.ward-result-row{flex-direction:column}.ward-result-row .wr-mid{padding:4px;font-size:1rem}}
+.btn-primary{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:12px 20px;font-weight:600;font-size:1rem;cursor:pointer;transition:.2s;font-family:inherit}
+.btn-primary:hover{background:var(--accent2)}
+.btn-small{background:rgba(255,255,255,0.1);color:var(--text);border:none;border-radius:4px;padding:4px 8px;font-size:.75rem;cursor:pointer;margin-left:8px;transition:.2s}
+.btn-small:hover{background:var(--accent);color:#fff}
+.full-data-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;font-size:.85rem;background:rgba(0,0,0,0.15);padding:10px;border-radius:8px}
+.data-row{display:flex;justify-content:space-between;border-bottom:1px dashed rgba(255,255,255,0.1);padding-bottom:4px}
+.data-row:last-child{border-bottom:none}
+.data-label{color:var(--text2)}
+.data-val{font-weight:500;text-align:right}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>🗺️ Province Mapping Tool</h1>
+  <p>Chuyển đổi 63 tỉnh/thành cũ → 34 tỉnh/thành mới (Nghị quyết 2025)</p>
+</div>
+<div class="container">
+  <div class="stats" id="stats"></div>
+  <div class="tabs">
+    <div class="tab active" onclick="showTab('convert')">🔄 Chuyển đổi Hành chính</div>
+    <div class="tab" onclick="showTab('old')">📋 63 Tỉnh cũ</div>
+    <div class="tab" onclick="showTab('new')">📋 34 Tỉnh mới</div>
+    <div class="tab" onclick="showTab('mapping')">🗂️ Bảng mapping</div>
+    <div class="tab" onclick="showTab('search')">🔍 Tìm kiếm</div>
+  </div>
+
+  <div class="panel active" id="panel-convert">
+    <div class="convert-box" id="unified-convert-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 16px;">
+        <h2>Chuyển đổi Hành chính</h2>
+        <button id="swap-btn" onclick="toggleDirection()" style="padding: 8px 16px; background: var(--surface); border: 1px solid var(--border); color: var(--accent2); border-radius: 8px; cursor: pointer; font-weight: 600; font-family: inherit; transition: 0.2s;">
+          🔄 Đang chọn: CŨ → MỚI
+        </button>
+      </div>
+      
+      <div class="convert-row" style="gap: 12px; align-items: flex-end;">
+        <div class="col" style="flex:1">
+          <label id="lbl-prov">Tỉnh/thành phố</label>
+          <div class="select-wrap">
+            <select id="sel-prov" onchange="onProvChange()">
+              <option value="">— Chọn tỉnh/thành —</option>
+            </select>
+          </div>
+        </div>
+        <div class="col" style="flex:1" id="col-dist">
+          <label id="lbl-dist">Quận/huyện</label>
+          <div class="select-wrap">
+            <select id="sel-dist" onchange="onDistChange()" disabled>
+              <option value="">— Chọn quận/huyện —</option>
+            </select>
+          </div>
+        </div>
+        <div class="col" style="flex:1">
+          <label id="lbl-ward">Xã/phường</label>
+          <div class="select-wrap">
+            <select id="sel-ward" onchange="onWardChange()" disabled>
+              <option value="">— Chọn xã/phường —</option>
+            </select>
+          </div>
+        </div>
+        <div class="col" style="flex:0 0 100px">
+          <button class="btn-primary" onclick="doUnifiedSearch()" style="width:100%; height:48px; margin-bottom:16px;">Tra cứu</button>
+        </div>
+      </div>
+      <div id="unified-result" style="margin-top: 16px;"></div>
+    </div>
+  </div>
+
+  <!-- Old Provinces -->
+  <div class="panel" id="panel-old">
+    <div class="convert-box"><h2>Danh sách 63 tỉnh/thành cũ (pre-2025)</h2></div>
+    <div class="prov-grid" id="old-list"></div>
+  </div>
+
+  <!-- New Provinces -->
+  <div class="panel" id="panel-new">
+    <div class="convert-box"><h2>Danh sách 34 tỉnh/thành mới (post-2025)</h2></div>
+    <div class="prov-grid" id="new-list"></div>
+  </div>
+
+  <!-- Mapping Table -->
+  <div class="panel" id="panel-mapping">
+    <div class="convert-box"><h2>Bảng mapping đầy đủ</h2></div>
+    <div class="table-wrap"><table class="map-table" id="map-table"></table></div>
+  </div>
+
+  <!-- Search -->
+  <div class="panel" id="panel-search">
+    <div class="convert-box">
+      <h2>Tìm kiếm tỉnh/thành, quận/huyện, xã/phường</h2>
+      <div style="display: flex; gap: 8px;">
+        <input class="search-input" id="search-input" placeholder="Nhập tên cần tìm (ít nhất 2 ký tự)..." oninput="onSearchInput(event)" style="margin-bottom:0">
+        <button class="btn-primary" onclick="doSearch()" style="padding: 0 24px; border-radius: var(--radius); white-space: nowrap;">Tìm kiếm</button>
+      </div>
+      <div id="search-results" style="margin-top: 16px;"></div>
+      <div id="search-details" style="margin-top: 24px; border-top: 1px dashed var(--border); padding-top: 16px;"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '';
+
+async function fetchJSON(url){const r=await fetch(API+url);return r.json()}
+
+// --- Load stats ---
+fetchJSON('/api/stats').then(d=>{
+  document.getElementById('stats').innerHTML=`
+    <div class="stat-card"><div class="num">${d.old.provinces}</div><div class="label">Tỉnh cũ</div></div>
+    <div class="stat-card"><div class="num">${d.new.provinces}</div><div class="label">Tỉnh mới</div></div>
+    <div class="stat-card"><div class="num">${d.old.districts}</div><div class="label">Quận/Huyện cũ</div></div>
+    <div class="stat-card"><div class="num">${d.old.wards.toLocaleString()}</div><div class="label">Xã/Phường cũ</div></div>
+    <div class="stat-card"><div class="num">${d.new.wards.toLocaleString()}</div><div class="label">Xã/Phường mới</div></div>
+    <div class="stat-card"><div class="num">${d.mapping.types.keep||0}</div><div class="label">Giữ nguyên</div></div>
+    <div class="stat-card"><div class="num">${(d.mapping.types.merge||0)+(d.mapping.types.merge_rename||0)}</div><div class="label">Sáp nhập</div></div>`;
+});
+
+let mode = 'old_to_new';
+let allOldProvinces = [];
+let allNewProvinces = [];
+
+let tsProv, tsDist, tsWard;
+
+function initTS() {
+  if (tsProv) { tsProv.destroy(); tsProv = null; }
+  if (tsDist) { tsDist.destroy(); tsDist = null; }
+  if (tsWard) { tsWard.destroy(); tsWard = null; }
+  
+  tsProv = new TomSelect('#sel-prov', { create: false, controlInput: '<input>' });
+  const distSel = document.getElementById('sel-dist');
+  if (distSel && !distSel.disabled) tsDist = new TomSelect('#sel-dist', { create: false, controlInput: '<input>' });
+  const wardSel = document.getElementById('sel-ward');
+  if (wardSel && !wardSel.disabled) tsWard = new TomSelect('#sel-ward', { create: false, controlInput: '<input>' });
+}
+
+async function loadInitialData() {
+  const [oldP, newP] = await Promise.all([
+    fetchJSON('/api/old-provinces'),
+    fetchJSON('/api/new-provinces')
+  ]);
+  allOldProvinces = oldP.provinces;
+  allNewProvinces = newP.provinces;
+  
+  const oldList = document.getElementById('old-list');
+  allOldProvinces.forEach(p => {
+    oldList.innerHTML += `<div class="prov-item-wrapper">
+      <div class="prov-item" onclick="toggleOldProv('${p.code}', this)">
+        <div class="left"><div class="code">Code: ${p.code}</div><div class="name">${p.fullName}</div></div>
+        <div class="right">${p.districtCount} huyện<br>${p.wardCount} xã</div>
+      </div>
+      <div class="children-container" id="old-children-${p.code}"></div>
+    </div>`;
+  });
+  
+  const newList = document.getElementById('new-list');
+  allNewProvinces.forEach(p => {
+    newList.innerHTML += `<div class="prov-item-wrapper">
+      <div class="prov-item" onclick="toggleNewProv('${p.code}', this)">
+        <div class="left"><div class="code">Code: ${p.code}</div><div class="name">${p.fullName}</div></div>
+        <div class="right">${p.wardCount} xã/phường</div>
+      </div>
+      <div class="children-container" id="new-children-${p.code}"></div>
+    </div>`;
+  });
+
+  populateProvSelect();
+}
+
+async function toggleOldProv(code, el) {
+  const container = document.getElementById(`old-children-${code}`);
+  if (container.classList.contains('open')) {
+    container.classList.remove('open');
+    return;
+  }
+  container.classList.add('open');
+  if (container.innerHTML === '') {
+    container.innerHTML = '<div style="padding:10px; color:var(--text2)">Đang tải dữ liệu...</div>';
+    const d = await fetchJSON(`/api/districts?province_code=${code}`);
+    let h = '';
+    d.districts.forEach(dist => {
+      h += `<div class="child-wrapper" style="margin-top:8px">
+        <div class="child-item" onclick="toggleOldDist('${dist.code}', this)" style="margin-top:0">
+          <div class="left"><div class="code">Code: ${dist.code}</div><div class="name">${dist.fullName}</div></div>
+          <div class="right">
+            <button class="btn-small" onclick="selectOldDist('${code}', '${dist.code}', event)">Chuyển đổi</button>
+          </div>
+        </div>
+        <div class="children-container" id="old-wards-${dist.code}" style="padding-left:16px; border-left:1px dashed var(--border); margin-left:8px"></div>
+      </div>`;
+    });
+    container.innerHTML = h;
+  }
+}
+
+async function toggleOldDist(distCode, el) {
+  const container = document.getElementById(`old-wards-${distCode}`);
+  if (container.classList.contains('open')) {
+    container.classList.remove('open');
+    return;
+  }
+  container.classList.add('open');
+  if (container.innerHTML === '') {
+    container.innerHTML = '<div style="padding:10px; color:var(--text2)">Đang tải dữ liệu...</div>';
+    const d = await fetchJSON(`/api/wards?district_code=${distCode}`);
+    let h = '';
+    d.wards.forEach(w => {
+      h += `<div class="child-item" style="background:rgba(0,0,0,0.1); border-color:transparent">
+        <div class="left"><div class="code">Code: ${w.code}</div><div class="name">${w.fullName}</div></div>
+        <div class="right">
+          <button class="btn-small" onclick="selectOldWard('${distCode}', '${w.code}', event)">Chuyển đổi</button>
+        </div>
+      </div>`;
+    });
+    container.innerHTML = h;
+  }
+}
+
+async function selectOldWard(distCode, wardCode, e) {
+  e.stopPropagation();
+  if (mode !== 'old_to_new') toggleDirection();
+  
+  if (tsWard) { tsWard.destroy(); tsWard = null; }
+  document.getElementById('sel-ward').disabled = false;
+  document.getElementById('sel-ward').innerHTML = `<option value="${wardCode}">${wardCode}</option>`;
+  document.getElementById('sel-ward').value = wardCode;
+  initTS();
+  
+  showTab('convert');
+  doUnifiedSearch();
+}
+
+async function toggleNewProv(code, el) {
+  const container = document.getElementById(`new-children-${code}`);
+  if (container.classList.contains('open')) {
+    container.classList.remove('open');
+    return;
+  }
+  container.classList.add('open');
+  if (container.innerHTML === '') {
+    container.innerHTML = '<div style="padding:10px; color:var(--text2)">Đang tải dữ liệu...</div>';
+    const d = await fetchJSON(`/api/new-wards?province_code=${code}`);
+    let h = '';
+    d.wards.forEach(w => {
+      h += `<div class="child-item">
+        <div class="left"><div class="code">Code: ${w.code}</div><div class="name">${w.fullName}</div></div>
+        <div class="right">
+          <button class="btn-small" onclick="selectNewWard('${code}', '${w.code}', event)">Chuyển đổi</button>
+        </div>
+      </div>`;
+    });
+    container.innerHTML = h;
+  }
+}
+
+async function selectOldDist(provCode, distCode, e) {
+  e.stopPropagation();
+  if (mode !== 'old_to_new') toggleDirection();
+  
+  if (tsProv) { tsProv.setValue(provCode); } else { document.getElementById('sel-prov').value = provCode; }
+  await onProvChange();
+  if (tsDist) { tsDist.setValue(distCode); } else { document.getElementById('sel-dist').value = distCode; }
+  await onDistChange();
+  
+  showTab('convert');
+  doUnifiedSearch();
+}
+
+async function selectNewWard(provCode, wardCode, e) {
+  e.stopPropagation();
+  if (mode !== 'new_to_old') toggleDirection();
+  
+  if (tsProv) { tsProv.setValue(provCode); } else { document.getElementById('sel-prov').value = provCode; }
+  await onProvChange();
+  if (tsWard) { tsWard.setValue(wardCode); } else { document.getElementById('sel-ward').value = wardCode; }
+  
+  showTab('convert');
+  doUnifiedSearch();
+}
+
+function selectOld(code){
+  if (mode !== 'old_to_new') toggleDirection();
+  if (tsProv) { tsProv.setValue(code); } else { document.getElementById('sel-prov').value = code; }
+  showTab('convert');
+  onProvChange().then(() => doUnifiedSearch());
+}
+
+function populateProvSelect() {
+  if (tsProv) { tsProv.destroy(); tsProv = null; }
+  if (tsDist) { tsDist.destroy(); tsDist = null; }
+  if (tsWard) { tsWard.destroy(); tsWard = null; }
+
+  const sel = document.getElementById('sel-prov');
+  sel.innerHTML = '<option value="">— Chọn tỉnh/thành —</option>';
+  const list = mode === 'old_to_new' ? allOldProvinces : allNewProvinces;
+  list.forEach(p => {
+    sel.innerHTML += `<option value="${p.code}">[${p.code}] ${p.fullName}</option>`;
+  });
+  
+  document.getElementById('sel-dist').innerHTML = '<option value="">— Chọn quận/huyện —</option>';
+  document.getElementById('sel-dist').disabled = true;
+  document.getElementById('sel-ward').innerHTML = '<option value="">— Chọn xã/phường —</option>';
+  document.getElementById('sel-ward').disabled = true;
+  document.getElementById('unified-result').innerHTML = '';
+  
+  initTS();
+}
+
+function toggleDirection() {
+  mode = mode === 'old_to_new' ? 'new_to_old' : 'old_to_new';
+  const btn = document.getElementById('swap-btn');
+  if (mode === 'old_to_new') {
+    btn.innerHTML = '🔄 Đang chọn: CŨ → MỚI';
+    document.getElementById('col-dist').style.display = 'block';
+  } else {
+    btn.innerHTML = '🔄 Đang chọn: MỚI → CŨ';
+    document.getElementById('col-dist').style.display = 'none';
+  }
+  populateProvSelect();
+}
+
+async function onProvChange() {
+  const provCode = document.getElementById('sel-prov').value;
+  
+  if (tsDist) { tsDist.destroy(); tsDist = null; }
+  if (tsWard) { tsWard.destroy(); tsWard = null; }
+
+  const distSel = document.getElementById('sel-dist');
+  const wardSel = document.getElementById('sel-ward');
+  
+  distSel.innerHTML = '<option value="">— Chọn quận/huyện —</option>';
+  distSel.disabled = true;
+  wardSel.innerHTML = '<option value="">— Chọn xã/phường —</option>';
+  wardSel.disabled = true;
+  
+  if (!provCode) {
+    initTS();
+    return;
+  }
+  
+  if (mode === 'old_to_new') {
+    const d = await fetchJSON(`/api/districts?province_code=${provCode}`);
+    if (d.districts.length > 0) {
+      d.districts.forEach(dist => {
+        distSel.innerHTML += `<option value="${dist.code}">[${dist.code}] ${dist.name}</option>`;
+      });
+      distSel.disabled = false;
+    }
+  } else {
+    const d = await fetchJSON(`/api/new-wards?province_code=${provCode}`);
+    if (d.wards.length > 0) {
+      d.wards.forEach(w => {
+        wardSel.innerHTML += `<option value="${w.code}">[${w.code}] ${w.name}</option>`;
+      });
+      wardSel.disabled = false;
+    }
+  }
+  
+  initTS();
+}
+
+async function onDistChange() {
+  const distCode = document.getElementById('sel-dist').value;
+  
+  if (tsWard) { tsWard.destroy(); tsWard = null; }
+
+  const wardSel = document.getElementById('sel-ward');
+  
+  wardSel.innerHTML = '<option value="">— Chọn xã/phường —</option>';
+  wardSel.disabled = true;
+  
+  if (!distCode) {
+    initTS();
+    return;
+  }
+  
+  const d = await fetchJSON(`/api/wards?district_code=${distCode}`);
+  if (d.wards.length > 0) {
+    d.wards.forEach(w => {
+      wardSel.innerHTML += `<option value="${w.code}">[${w.code}] ${w.name}</option>`;
+    });
+    wardSel.disabled = false;
+  }
+  
+  initTS();
+}
+
+function onWardChange() {
+  // Just update UI state if needed, search happens on button click
+}
+
+function doUnifiedSearch() {
+  const wardCode = document.getElementById('sel-ward').value;
+  const distCode = document.getElementById('sel-dist').value;
+  const provCode = document.getElementById('sel-prov').value;
+  
+  if (wardCode) {
+    renderResult('ward', wardCode);
+  } else if (distCode && mode === 'old_to_new') {
+    renderResult('district', distCode);
+  } else if (provCode) {
+    renderResult('province', provCode);
+  } else {
+    document.getElementById('unified-result').innerHTML = '<div style="color:var(--orange)">Vui lòng chọn ít nhất 1 cấp để tra cứu.</div>';
+  }
+}
+
+function renderFullDataGrid(obj) {
+  if(!obj) return '';
+  return `<div class="full-data-grid">
+    ${obj.nameEn ? `<div class="data-row"><span class="data-label">Tên tiếng Anh</span><span class="data-val">${obj.nameEn}</span></div>` : ''}
+    ${obj.codeName ? `<div class="data-row"><span class="data-label">CodeName</span><span class="data-val">${obj.codeName}</span></div>` : ''}
+    ${obj.unitId ? `<div class="data-row"><span class="data-label">Unit ID</span><span class="data-val">${obj.unitId}</span></div>` : ''}
+    ${obj.regionId ? `<div class="data-row"><span class="data-label">Region ID</span><span class="data-val">${obj.regionId}</span></div>` : ''}
+    ${obj.level ? `<div class="data-row"><span class="data-label">Cấp</span><span class="data-val">${obj.level}</span></div>` : ''}
+    ${obj.type ? `<div class="data-row"><span class="data-label">Type</span><span class="data-val">${obj.type}</span></div>` : ''}
+  </div>`;
+}
+
+async function renderResult(level, code) {
+  const box = document.getElementById('unified-result');
+  box.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text2)">Đang tải dữ liệu...</div>';
+  
+  try {
+    if (mode === 'old_to_new') {
+      if (level === 'province') {
+        const d = await fetchJSON(`/api/convert/${code}`);
+        let siblings='';
+        if(d.merged_with&&d.merged_with.length){
+          siblings=`<div class="siblings"><div class="title">Các tỉnh cùng sáp nhập vào [${d.new.code}]:</div>${d.merged_with.map(s=>`<div class="item">• [${s.old_code}] ${s.old_name}</div>`).join('')}</div>`;
+        }
+        box.innerHTML=`<div class="result">
+          <div class="detail-cards">
+            <div class="result-item old">
+              <div class="code">Tỉnh cũ — Code: ${d.old.code}</div>
+              <div class="name">${d.old.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.old.districtCount} quận/huyện · ${d.old.wardCount} xã/phường</div>
+              ${renderFullDataGrid(d.old)}
+            </div>
+            <div class="result-item new">
+              <div class="code">Tỉnh mới — Code: ${d.new.code}</div>
+              <div class="name">${d.new.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.new.wardCount} xã/phường</div>
+              <span class="badge ${d.mapping.type}">${d.mapping.type}</span>
+              ${d.mapping.note?`<div style="color:var(--orange);font-size:.8rem;margin-top:6px">📝 ${d.mapping.note}</div>`:''}
+              ${renderFullDataGrid(d.new)}
+            </div>
+          </div>
+          ${siblings}</div>`;
+      } else {
+        const cv = await fetchJSON(`/api/convert-ward/${code}`);
+        box.innerHTML = renderWardResult(cv, false);
+      }
+    } else {
+      if (level === 'province') {
+        const d = await fetchJSON(`/api/new-province/${code}`);
+        const map = d.mapping || {};
+        const oldStr = (map.old_provinces||[]).map(o=>`<div class="item">• [${o.old_code}] ${o.old_name}</div>`).join('');
+        box.innerHTML = `<div class="result">
+          <div class="detail-cards">
+            <div class="result-item new">
+              <div class="code">Tỉnh mới — Code: ${d.province.code}</div>
+              <div class="name">${d.province.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.province.wardCount} xã/phường</div>
+              ${renderFullDataGrid(d.province)}
+            </div>
+            <div class="result-item old">
+              <div class="code">Được sáp nhập từ các tỉnh cũ:</div>
+              <div class="siblings" style="margin-top:8px">${oldStr}</div>
+            </div>
+          </div>
+        </div>`;
+      } else if (level === 'ward') {
+        const d = await fetchJSON(`/api/convert-new-ward/${code}`);
+        box.innerHTML = renderWardResult(d, true);
+      }
+    }
+  } catch(e) {
+    box.innerHTML = `<div style="padding:20px; color:var(--red)">Lỗi: Không thể tải dữ liệu chuyển đổi. Có thể đơn vị này không tồn tại trong DB chuyển đổi.</div>`;
+  }
+}
+
+function renderConversionDetail(detail) {
+  if (!detail) return '';
+  return `<div style="margin-top:12px; padding-top:12px; border-top:1px dashed rgba(255,255,255,0.2); font-size:0.85rem">
+    <div style="margin-bottom:6px"><strong>Ghi chú:</strong> ${detail.ward_description || 'Không có'}</div>
+    <div class="full-data-grid">
+      ${detail.area ? `<div class="data-row"><span class="data-label">Diện tích</span><span class="data-val">${detail.area} km²</span></div>` : ''}
+      ${detail.population ? `<div class="data-row"><span class="data-label">Dân số</span><span class="data-val">${detail.population.toLocaleString()} người</span></div>` : ''}
+      ${detail.administrative_center ? `<div class="data-row" style="flex-direction:column; align-items:flex-start; gap:4px"><span class="data-label">Trụ sở</span><span class="data-val" style="text-align:left">${detail.administrative_center}</span></div>` : ''}
+    </div>
+    ${detail.merged_from ? `<div style="margin-top:8px; color:var(--text2)"><strong>Sáp nhập từ:</strong> ${detail.merged_from}</div>` : ''}
+  </div>`;
+}
+
+function renderWardResult(cv, isReverse) {
+  if (isReverse) {
+    const nw = cv.new_ward;
+    const olds = cv.old_units || [];
+    let oldHtml = olds.map(ow => {
+      return `<div style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border);">
+        <div class="wr-name" style="color:var(--red)">${ow.fullName || ow.districtName}</div>
+        <div class="wr-sub">${ow.provinceName} · Code: ${ow.code}</div>
+        ${renderFullDataGrid(ow)}
+      </div>`;
+    }).join('');
+    if (!oldHtml) oldHtml = `<div style="color:var(--text2)">Không tìm thấy đơn vị cũ tương ứng</div>`;
+    
+    return `<div class="ward-result-row" style="margin-top:16px;">
+      <div class="wr-right" style="flex:1">
+        <div class="wr-name" style="color:var(--green)">[MỚI] ${nw.fullName}</div>
+        <div class="wr-sub">${cv.new_province.fullName} · Code: ${nw.code}</div>
+        ${renderFullDataGrid(nw)}
+        ${renderConversionDetail(cv.conversion_detail)}
+      </div>
+      <div class="wr-mid" style="flex:0 0 40px">←</div>
+      <div class="wr-left" style="flex:1">
+        <div style="font-size:0.8rem; margin-bottom:8px; color:var(--text2); font-weight: 600">[CŨ] Các đơn vị bị sáp nhập/đổi tên:</div>
+        ${oldHtml}
+      </div>
+    </div>`;
+  } else {
+    const ow = cv.old_ward;
+    let rightHtml='';
+    if(cv.ward_status === 'mapped_by_file' || cv.new_ward){
+      const nw=cv.new_ward;
+      let badgeText = 'Khớp File Mapping';
+      let badgeClass = 'merge_rename';
+      if (cv.ward_status === 'same_name') { badgeText = 'Khớp tên'; }
+      if (cv.ward_status === 'same_code') { badgeText = 'Khớp Code'; badgeClass = 'keep'; }
+      
+      rightHtml=`<div class="wr-name">${nw.fullName}</div><div class="wr-sub">${nw.provinceName} · Code: ${nw.code}</div>
+        <span class="badge ${badgeClass}" style="margin-top:6px">${badgeText}</span>
+        ${renderFullDataGrid(nw)}
+        ${renderConversionDetail(cv.conversion_detail)}`;
+    }else if(cv.suggestion){
+      const sg=cv.suggestion;
+      rightHtml=`<div class="wr-name">${sg.fullName}</div><div class="wr-sub">${sg.provinceName} · Code: ${sg.code}</div>
+        <span class="badge merge" style="margin-top:6px">Đã sáp nhập (code gần nhất)</span>
+        ${renderFullDataGrid(sg)}`;
+    }else{
+      rightHtml=`<div class="wr-name" style="color:var(--orange)">Đã sáp nhập</div><div class="wr-sub">${cv.new_province?cv.new_province.fullName:'?'}</div>`;
+    }
+    
+    let provLine='';
+    if(cv.province_mapping && cv.old_province && cv.new_province && cv.old_province.code!==cv.new_province.code){
+      provLine=`<div style="font-size:.8rem;color:var(--accent2);margin-top:6px">Tỉnh: ${cv.old_province.fullName} → ${cv.new_province.fullName}</div>`;
+    }
+    return `<div class="ward-result-row" style="margin-top:16px;">
+      <div class="wr-left">
+        <div class="wr-name">${ow.fullName || ow.districtName}</div>
+        <div class="wr-sub">${ow.districtName?ow.districtName+' · ':''}${ow.provinceName} · Code: ${ow.code}</div>
+        ${renderFullDataGrid(ow)}
+      </div>
+      <div class="wr-mid">→</div>
+      <div class="wr-right">${rightHtml}${provLine}</div></div>`;
+  }
+}
+
+loadInitialData();
+
+// --- Global Search ---
+let searchTimeout = null;
+
+function onSearchInput(e) {
+  clearTimeout(searchTimeout);
+  const q = e.target.value.trim();
+  if (q.length >= 2) {
+    searchTimeout = setTimeout(() => {
+      doSearch(q);
+    }, 400); // Debounce 400ms for autocomplete
+  } else {
+    document.getElementById('search-results').innerHTML = '';
+  }
+}
+
+async function doSearch(query) {
+  const q = query || document.getElementById('search-input').value.trim();
+  if (q.length < 2) {
+    document.getElementById('search-results').innerHTML = '<div style="color:var(--orange); padding:10px;">Vui lòng nhập ít nhất 2 ký tự.</div>';
+    return;
+  }
+  
+  const box = document.getElementById('search-results');
+  box.innerHTML = '<div style="padding:10px; color:var(--text2);">Đang tìm kiếm...</div>';
+  
+  try {
+    const [provData, wardData] = await Promise.all([
+      fetchJSON(`/api/search?q=${encodeURIComponent(q)}`),
+      fetchJSON(`/api/search-ward?q=${encodeURIComponent(q)}`)
+    ]);
+    
+    let html = '';
+    
+    if (provData.results.length > 0) {
+      html += '<h3 style="margin-top:16px; color:var(--accent2)">Tỉnh/thành phố</h3>';
+      provData.results.forEach(p => {
+        if (p.dataset === 'old') {
+          html += `<div class="child-item" onclick="inlineRenderResult('province', '${p.code}', true)" style="margin-top:8px">
+            <div class="left"><div class="code">Code: ${p.code}</div><div class="name" style="color:var(--red)">[Cũ] ${p.fullName}</div></div>
+            <div class="right"><button class="btn-small">Xem chuyển đổi</button></div>
+          </div>`;
+        } else {
+          html += `<div class="child-item" onclick="inlineRenderResult('province', '${p.code}', false)" style="margin-top:8px">
+            <div class="left"><div class="code">Code: ${p.code}</div><div class="name" style="color:var(--green)">[Mới] ${p.fullName}</div></div>
+            <div class="right"><button class="btn-small">Xem nguồn gốc</button></div>
+          </div>`;
+        }
+      });
+    }
+    
+    if (wardData.results.length > 0) {
+      html += '<h3 style="margin-top:16px; color:var(--accent2)">Quận/Huyện, Xã/Phường</h3>';
+      wardData.results.forEach(w => {
+        if (w.dataset === 'old') {
+          html += `<div class="child-item" onclick="inlineRenderResult('${w.districtName ? 'district' : 'ward'}', '${w.code}', true)" style="margin-top:8px">
+            <div class="left"><div class="code">${w.districtName ? 'Huyện' : 'Xã'} Code: ${w.code}</div><div class="name" style="color:var(--red)">[Cũ] ${w.fullName}</div></div>
+            <div class="right"><button class="btn-small">Xem chuyển đổi</button></div>
+          </div>`;
+        } else {
+          html += `<div class="child-item" onclick="inlineRenderResult('ward', '${w.code}', false)" style="margin-top:8px">
+            <div class="left"><div class="code">Xã Code: ${w.code}</div><div class="name" style="color:var(--green)">[Mới] ${w.fullName}</div></div>
+            <div class="right"><button class="btn-small">Xem nguồn gốc</button></div>
+          </div>`;
+        }
+      });
+    }
+    
+    if (html === '') {
+      html = '<div style="padding:10px; color:var(--text2);">Không tìm thấy kết quả nào.</div>';
+    }
+    
+    box.innerHTML = html;
+  } catch(e) {
+    box.innerHTML = '<div style="padding:10px; color:var(--red);">Lỗi khi tìm kiếm.</div>';
+  }
+}
+
+async function inlineRenderResult(level, code, isOld) {
+  const box = document.getElementById('search-details');
+  box.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text2)">Đang tải dữ liệu...</div>';
+  
+  try {
+    if (isOld) {
+      if (level === 'province') {
+        const d = await fetchJSON(`/api/convert/${code}`);
+        let siblings='';
+        if(d.merged_with&&d.merged_with.length){
+          siblings=`<div class="siblings"><div class="title">Các tỉnh cùng sáp nhập vào [${d.new.code}]:</div>${d.merged_with.map(s=>`<div class="item">• [${s.old_code}] ${s.old_name}</div>`).join('')}</div>`;
+        }
+        box.innerHTML=`<div class="result" style="animation:none; margin-top:0;">
+          <div class="detail-cards">
+            <div class="result-item old">
+              <div class="code">Tỉnh cũ — Code: ${d.old.code}</div>
+              <div class="name">${d.old.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.old.districtCount} quận/huyện · ${d.old.wardCount} xã/phường</div>
+              ${renderFullDataGrid(d.old)}
+            </div>
+            <div class="result-item new">
+              <div class="code">Tỉnh mới — Code: ${d.new.code}</div>
+              <div class="name">${d.new.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.new.wardCount} xã/phường</div>
+              <span class="badge ${d.mapping.type}">${d.mapping.type}</span>
+              ${d.mapping.note?`<div style="color:var(--orange);font-size:.8rem;margin-top:6px">📝 ${d.mapping.note}</div>`:''}
+              ${renderFullDataGrid(d.new)}
+            </div>
+          </div>
+          ${siblings}</div>`;
+      } else {
+        const cv = await fetchJSON(`/api/convert-ward/${code}`);
+        box.innerHTML = `<div class="result" style="animation:none; margin-top:0;">${renderWardResult(cv, false)}</div>`;
+      }
+    } else {
+      if (level === 'province') {
+        const d = await fetchJSON(`/api/new-province/${code}`);
+        const map = d.mapping || {};
+        const oldStr = (map.old_provinces||[]).map(o=>`<div class="item">• [${o.old_code}] ${o.old_name}</div>`).join('');
+        box.innerHTML = `<div class="result" style="animation:none; margin-top:0;">
+          <div class="detail-cards">
+            <div class="result-item new">
+              <div class="code">Tỉnh mới — Code: ${d.province.code}</div>
+              <div class="name">${d.province.fullName}</div>
+              <div style="color:var(--text2);font-size:.85rem;margin-top:4px">${d.province.wardCount} xã/phường</div>
+              ${renderFullDataGrid(d.province)}
+            </div>
+            <div class="result-item old">
+              <div class="code">Được sáp nhập từ các tỉnh cũ:</div>
+              <div class="siblings" style="margin-top:8px">${oldStr}</div>
+            </div>
+          </div>
+        </div>`;
+      } else {
+        const d = await fetchJSON(`/api/convert-new-ward/${code}`);
+        box.innerHTML = `<div class="result" style="animation:none; margin-top:0;">${renderWardResult(d, true)}</div>`;
+      }
+    }
+    
+    // Scroll to details
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch(e) {
+    box.innerHTML = `<div style="padding:20px; color:var(--red)">Lỗi: Không thể tải dữ liệu chi tiết cho mã [${code}]. Có thể đơn vị này không nằm trong danh sách sáp nhập hoặc lỗi API.</div>`;
+  }
+}
+
+// --- Tabs ---
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
+  const tabBtn = document.querySelector(`.tab[onclick*="showTab('${name}')"]`);
+  if(tabBtn) tabBtn.classList.add('active');
+  const panel = document.getElementById(`panel-${name}`);
+  if(panel) panel.classList.add('active');
+}
+</script>
+</body>
+</html>
