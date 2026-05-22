@@ -50,34 +50,130 @@ from typing import TypedDict, Annotated, Literal, Any, Optional
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
+# pyrefly: ignore [missing-import]
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 
+from langchain_core.retrievers import BaseRetriever
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document as LangchainDocument
+from langchain_classic.retrievers.document_compressors import CrossEncoderReranker
+from qdrant_client import QdrantClient
+from qdrant_client import models
+
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
+from app.config.settings import get_settings
 from app.services.search_service import get_search_service
 from app.services.web_search_service import get_web_search_service
+from app.utils.collection_profiles import get_search_profile
 from app.utils.query_retrieval_filters import extract_law_no_from_query
 
 logger = logging.getLogger(__name__)
 
 # ─── Retrieval & scoring constants ─────────────────────────────────────────────
 CHAT_SEARCH_TYPE = "hybrid"
-CHAT_TOP_K = 15
+CHAT_TOP_K = 8
 SCORE_DROP_MARGIN_COSINE = 0.20
 SCORE_DROP_MARGIN_RERANK = 1.5
 ABSOLUTE_MIN_SCORE = 0.55
 MIN_KEEP_DOCS = 5
 GRADE_TOP1_MIN_COSINE = 0.70
 GRADE_TOP1_MIN_RERANK = 4.5
+# Cross-encoder rerank scores are typically >> 1; Qdrant cosine/RRF stay in [0, 1].
+RERANK_SCORE_DOMAIN_MIN = 2.0
+COSINE_THRESHOLD_CAP = 0.99
+FOLLOWUP_PENALTY_COSINE = 0.10
+FOLLOWUP_PENALTY_RERANK = 0.5
 HISTORY_MAX_MESSAGES = 6
 HISTORY_SUMMARY_TRIGGER = 12
 HISTORY_SUMMARY_ITEMS = 6
 HISTORY_SUMMARY_MAX_LINE_CHARS = 200
-WEB_MAX_TEXT_BLOCKS = 8
-WEB_MAX_BLOCK_CHARS = 600
+WEB_MAX_TEXT_BLOCKS = 4
+WEB_MAX_BLOCK_CHARS = 320
+MAX_CONTEXT_DOCS_BY_TYPE = {
+    "lookup": 4,
+    "concept": 4,
+    "mcq": 5,
+}
+MAX_DOC_CHARS_BY_TYPE = {
+    "lookup": 900,
+    "concept": 750,
+    "mcq": 1100,
+}
+MAX_WEB_CONTEXT_CHARS = 1200
 PROMPT_TRACE_FILE = Path("logs/prompt_traces.json")
 PROMPT_TRACE_MAX_ITEMS = 1000
 _PROMPT_TRACE_LOCK = threading.Lock()
+
+# ─── Global Model Singletons (load once at import) ────────────────────────────
+_hybrid_lock = threading.Lock()
+
+
+def _select_device() -> str:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _init_hybrid_resources() -> tuple[QdrantClient, Any, Any, Any, Any]:
+    settings = get_settings()
+    qdrant_client = QdrantClient(
+        url=settings.qdrant_url,
+        api_key=settings.qdrant_api_key,
+        timeout=getattr(settings, "qdrant_timeout_seconds", 60),
+    )
+
+    from sentence_transformers import SentenceTransformer
+    from fastembed import SparseTextEmbedding, LateInteractionTextEmbedding
+
+    device = _select_device()
+    dense_model = SentenceTransformer("BAAI/bge-m3", device=device)
+    sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
+    colbert_model = LateInteractionTextEmbedding(model_name="colbert-ir/colbertv2.0")
+    return qdrant_client, dense_model, sparse_model, colbert_model, device
+
+
+try:
+    _hybrid_qdrant_client, _hybrid_dense_model, _hybrid_sparse_model, _hybrid_colbert_model, _hybrid_device = _init_hybrid_resources()
+    logger.info("Hybrid search resources initialized (device=%s).", _hybrid_device)
+except Exception as exc:
+    logger.exception("Failed to initialize hybrid search resources at import time: %s", exc)
+    _hybrid_qdrant_client = None
+    _hybrid_dense_model = None
+    _hybrid_sparse_model = None
+    _hybrid_colbert_model = None
+    _hybrid_device = "cpu"
+
+
+_reranker_model = None
+
+
+def _init_reranker():
+    device = _select_device()
+    logger.info("Initializing BAAI/bge-reranker-v2-m3 on %s...", device)
+    from sentence_transformers import CrossEncoder
+    return CrossEncoder("BAAI/bge-reranker-v2-m3", max_length=512, device=device)
+
+
+try:
+    _reranker_model = _init_reranker()
+except Exception as exc:
+    logger.exception("Failed to initialize reranker at import time: %s", exc)
+    _reranker_model = None
+
+
+def _get_hybrid_search_resources() -> tuple[QdrantClient, Any, Any, Any]:
+    if _hybrid_qdrant_client and _hybrid_dense_model and _hybrid_sparse_model and _hybrid_colbert_model:
+        return _hybrid_qdrant_client, _hybrid_dense_model, _hybrid_sparse_model, _hybrid_colbert_model
+    raise RuntimeError("Hybrid search resources failed to initialize at import time.")
+
 
 # ─── Law ID extraction patterns ───────────────────────────────────────────────
 # Year is optional — CCMG database chỉ có 1 version mỗi luật.
@@ -220,7 +316,7 @@ _EMOJI_PATTERN = re.compile(
     r'\U0001F300-\U0001F5FF'   # symbols & pictographs
     r'\U0001F680-\U0001F6FF'   # transport & map symbols
     r'\U0001F1E0-\U0001F1FF'   # flags
-    r'\U00002702-\U000027B0'   # dingbats
+    r'\U00002702-\U000027B0'   # dingbatsp
     r'\U0001F900-\U0001F9FF'   # supplemental symbols
     r'\U0001FA00-\U0001FA6F'   # chess symbols
     r'\U0001FA70-\U0001FAFF'   # symbols extended-A
@@ -287,6 +383,52 @@ def _retrieval_filters_from_query(query: str) -> dict[str, Any]:
     return out
 
 
+def _format_mcq_collection_content(raw_content: str, metadata: dict[str, Any], query_type: str) -> str:
+    """Format ccmg_mcq payload differently for MCQ vs concept retrieval."""
+    if query_type not in {"mcq", "concept"}:
+        return raw_content
+
+    question = str(metadata.get("question") or "").strip()
+    options = metadata.get("options")
+    correct_answer = str(metadata.get("correct_answer") or "").strip()
+    answer_text = str(metadata.get("answer_text") or "").strip()
+    explanation = str(metadata.get("explanation") or "").strip()
+    law_reference = str(metadata.get("law_reference") or "").strip()
+
+    if query_type == "concept":
+        parts = []
+        if explanation:
+            parts.append(f"Giải thích:\n{explanation}")
+        if law_reference:
+            parts.append(f"Căn cứ pháp lý:\n{law_reference}")
+        return "\n\n".join(parts) if parts else raw_content
+
+    parts = []
+    if question:
+        parts.append(f"Câu hỏi:\n{question}")
+
+    if isinstance(options, dict):
+        option_lines = [
+            f"{letter}. {options.get(letter)}"
+            for letter in ("A", "B", "C", "D", "E")
+            if options.get(letter)
+        ]
+        if option_lines:
+            parts.append("Phương án:\n" + "\n".join(option_lines))
+
+    if answer_text:
+        parts.append(f"Đáp án:\n{answer_text}")
+    elif correct_answer:
+        parts.append(f"Đáp án đúng:\n{correct_answer}")
+
+    if explanation:
+        parts.append(f"Giải thích:\n{explanation}")
+    if law_reference:
+        parts.append(f"Căn cứ pháp lý:\n{law_reference}")
+
+    return "\n\n".join(parts) if parts else raw_content
+
+
 def _log_llm_usage(response: Any, node_name: str) -> None:
     """
     Log token usage if provider returns usage metadata.
@@ -305,6 +447,9 @@ def _log_llm_usage(response: Any, node_name: str) -> None:
 
 def _dump_prompt_trace(node_name: str, query: str, messages: list[dict[str, str]]) -> None:
     """Append full prompt payload to a local JSON trace file for debugging."""
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+
     trace_item = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "node": node_name,
@@ -490,15 +635,46 @@ def _append_disclaimer(answer: str, query_type: str) -> str:
     return answer + disclaimer
 
 
+def _invoke_llm_with_limit(llm: BaseChatModel, messages: list[dict[str, str]], max_tokens: int):
+    """Best-effort output cap across supported chat providers."""
+    llm_to_call = llm
+    class_name = llm.__class__.__name__.lower()
+
+    try:
+        if "google" in class_name or "gemini" in class_name:
+            llm_to_call = llm.bind(max_output_tokens=max_tokens)
+        elif "openai" in class_name:
+            llm_to_call = llm.bind(max_tokens=max_tokens)
+        elif "ollama" in class_name:
+            llm_to_call = llm.bind(num_predict=max_tokens)
+    except Exception as exc:
+        logger.debug(f"[llm] could not bind output limit for {class_name}: {exc}")
+        llm_to_call = llm
+
+    return llm_to_call.invoke(messages)
+
+
+def _answer_token_limit(query_type: str) -> int:
+    if query_type == "greeting":
+        return 120
+    if query_type == "lookup":
+        return 320
+    if query_type == "concept":
+        return 420
+    if query_type == "mcq":
+        return 650
+    return 320
+
+
 def _build_history_context(messages: list, current_query: str) -> tuple[str, list[tuple[str, str]]]:
     """
-    Build conversation memory from persisted thread messages.
+    Build a lightweight history window from persisted thread messages.
 
     Returns:
       - summary text for old messages (may be empty)
       - recent messages list[(role, content)] capped by HISTORY_MAX_MESSAGES
 
-    HISTORY DISABLED — see docs/HISTORY_IMPLEMENTATION.md
+    Summary history is disabled — we only keep a short recent window for rewrite_query.
     ───────────────────────────────────────────────────────
     To re-enable conversation history:
       1. Change return below to:
@@ -508,9 +684,97 @@ def _build_history_context(messages: list, current_query: str) -> tuple[str, lis
       3. Uncomment the two lines in build_ccmg_graph() that add summarize_history
       4. Restore route_after_grading to return "summarize_history" instead of "generate"
     """
-    # Always return empty — history intentionally disabled to save tokens.
-    # Long exam conversations (50-100 questions) cause token explosion.
-    return "", []
+    # Keep only a short local window to resolve follow-up pronouns without
+    # reintroducing full-history token growth.
+    normalized: list[tuple[str, str]] = []
+    for msg in messages:
+        role, content = _normalize_message(msg)
+        if role and content:
+            normalized.append((role, content))
+
+    if normalized and normalized[-1][0] == "user" and normalized[-1][1] == (current_query or "").strip():
+        normalized = normalized[:-1]
+
+    recent = normalized[-HISTORY_MAX_MESSAGES:]
+    return "", recent
+
+
+def _should_use_web_search(state: CCMGState) -> bool:
+    """Use web only on queries that are more likely to benefit from extra context."""
+    query_type = state.get("query_type", "")
+    query = (state.get("query") or "").lower()
+
+    if query_type == "mcq":
+        return True
+    if query_type != "concept":
+        return False
+
+    dynamic_markers = (
+        "moi nhat",
+        "mới nhất",
+        "thuc te",
+        "thực tế",
+        "cap nhat",
+        "cập nhật",
+        "huong dan",
+        "hướng dẫn",
+    )
+    return any(marker in query for marker in dynamic_markers)
+
+
+def _trim_text_block(text: str, limit: int) -> str:
+    value = str(text or "").strip()
+    if len(value) <= limit:
+        return value
+    trimmed = value[:limit].rstrip()
+    if " " in trimmed:
+        trimmed = trimmed.rsplit(" ", 1)[0].rstrip()
+    return trimmed + "..."
+
+
+def _prepare_docs_for_generation(docs: list[dict], query_type: str) -> list[dict]:
+    """Deduplicate and trim docs before injecting them into the final prompt."""
+    limit = MAX_CONTEXT_DOCS_BY_TYPE.get(query_type, 4)
+    char_limit = MAX_DOC_CHARS_BY_TYPE.get(query_type, 800)
+    prepared: list[dict] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    for doc in docs:
+        meta = doc.get("metadata", {})
+        key = (
+            str(meta.get("law_id") or ""),
+            str(meta.get("exact_citation") or ""),
+            str(doc.get("content") or "")[:180],
+        )
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+
+        item = dict(doc)
+        item["content"] = _trim_text_block(doc.get("content", ""), char_limit)
+        prepared.append(item)
+        if len(prepared) >= limit:
+            break
+
+    return prepared
+
+
+def _prepare_web_context(state: CCMGState) -> str:
+    """Build a compact optional web context block."""
+    web_markdown = (state.get("web_markdown") or "").strip()
+    if web_markdown:
+        return _trim_text_block(web_markdown, MAX_WEB_CONTEXT_CHARS)
+
+    blocks = state.get("web_text_blocks", []) or []
+    if not blocks:
+        return ""
+
+    compact_blocks = [
+        f"- {_trim_text_block(block, WEB_MAX_BLOCK_CHARS)}"
+        for block in blocks[:WEB_MAX_TEXT_BLOCKS]
+        if str(block).strip()
+    ]
+    return _trim_text_block("\n\n".join(compact_blocks), MAX_WEB_CONTEXT_CHARS)
 
 
 # ─── Node 1: extract_query (no LLM) ──────────────────────────────────────────
@@ -652,8 +916,122 @@ def _build_classify_query(llm: BaseChatModel):
 
 # ─── Node 3: retrieve (no LLM) ───────────────────────────────────────────────
 
+class CustomSearchServiceRetriever(BaseRetriever):
+    search_service: Any
+    query_type: str
+    search_params: dict
+    
+    def _build_filter(self) -> Optional[models.Filter]:
+        conditions = [
+            models.FieldCondition(key=key, match=models.MatchValue(value=value))
+            for key, value in (self.search_params or {}).items()
+            if isinstance(value, (bool, int, str))
+        ]
+        return models.Filter(must=conditions) if conditions else None
+
+    def _hybrid_query_points(self, query: str) -> list[LangchainDocument]:
+        profile = get_search_profile(self.query_type)
+        settings = get_settings()
+        collection_name = profile.collection_name or settings.QDRANT_COLLECTION
+        client, dense_model, sparse_model, colbert_model = _get_hybrid_search_resources()
+
+        dense_vector = dense_model.encode([query], show_progress_bar=False)[0].tolist()
+        sparse_raw = list(sparse_model.embed([query]))[0]
+        colbert_vector = list(colbert_model.embed([query]))[0].tolist()
+
+        sparse_vector = models.SparseVector(
+            indices=sparse_raw.indices.tolist() if hasattr(sparse_raw.indices, "tolist") else list(sparse_raw.indices),
+            values=sparse_raw.values.tolist() if hasattr(sparse_raw.values, "tolist") else list(sparse_raw.values),
+        )
+
+        query_filter = self._build_filter()
+        dense_limit = max(settings.hybrid_dense_candidates, CHAT_TOP_K)
+        sparse_limit = max(settings.hybrid_sparse_candidates, CHAT_TOP_K)
+        colbert_limit = max(settings.hybrid_rrf_candidates, CHAT_TOP_K)
+
+        response = client.query_points(
+            collection_name=collection_name,
+            prefetch=[
+                models.Prefetch(
+                    query=dense_vector,
+                    using="dense",
+                    limit=dense_limit,
+                    filter=query_filter,
+                ),
+                models.Prefetch(
+                    query=sparse_vector,
+                    using="bm25",
+                    limit=sparse_limit,
+                    filter=query_filter,
+                ),
+                models.Prefetch(
+                    query=colbert_vector,
+                    using="colbertv2.0",
+                    limit=colbert_limit,
+                    filter=query_filter,
+                ),
+            ],
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=CHAT_TOP_K,
+            with_payload=True,
+        )
+
+        docs: list[LangchainDocument] = []
+        for point in response.points:
+            payload = point.payload or {}
+            meta = {k: v for k, v in payload.items() if k != "content"}
+            meta["id"] = payload.get("id") or str(point.id)
+            meta["score"] = point.score
+            raw_content = str(payload.get("content") or payload.get("page_content") or "")
+            content_str = _format_mcq_collection_content(raw_content, meta, self.query_type)
+            docs.append(LangchainDocument(page_content=content_str or raw_content, metadata=meta))
+        return docs
+
+    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[LangchainDocument]:
+        try:
+            return self._hybrid_query_points(query)
+        except Exception as exc:
+            logger.warning(f"[retrieve:hybrid3] query_points failed, fallback to search_service: {exc}")
+
+        profile = get_search_profile(self.query_type)
+        settings = get_settings()
+
+        enrich_cross_refs = self.query_type == "lookup"
+
+        response = self.search_service.search(
+            query=query,
+            top_k=CHAT_TOP_K,
+            filters=self.search_params or None,
+            search_type=profile.search_type,
+            collection_name=profile.collection_name,
+            sparse_vector_name=profile.sparse_vector_name,
+            use_colbert=profile.use_colbert,
+            dense_candidates=settings.hybrid_dense_candidates,
+            sparse_candidates=settings.hybrid_sparse_candidates,
+            rrf_candidates=settings.hybrid_rrf_candidates,
+            enrich_cross_refs=enrich_cross_refs,
+        )
+
+        if not response.results and self.query_type == "lookup" and self.search_params.get("article_no"):
+            logger.info("[retrieve:lookup] search empty → scroll fallback")
+            response = self.search_service.lookup_by_filter(
+                filters=self.search_params,
+                limit=CHAT_TOP_K,
+                collection_name=profile.collection_name,
+            )
+
+        docs = []
+        for chunk in response.results:
+            meta = chunk.metadata or {}
+            meta["id"] = chunk.id
+            meta["score"] = chunk.score
+            content_str = _format_mcq_collection_content(chunk.content, meta, self.query_type)
+            docs.append(LangchainDocument(page_content=content_str, metadata=meta))
+            
+        return docs
+
 def retrieve(state: CCMGState) -> dict:
-    """Retrieve documents — filtered dense for lookup, adaptive dense for others."""
+    """Retrieve documents using hybrid search and direct batch reranking."""
     query = state["query"]
     query_type = state["query_type"]
     search_params = state.get("search_params", {})
@@ -668,159 +1046,115 @@ def retrieve(state: CCMGState) -> dict:
     def _log_top(docs, n=5):
         for i, d in enumerate(docs[:n]):
             meta = d["metadata"]
-            s = d.get("score")
+            s = meta.get("relevance_score") or meta.get("score")
             score_s = f"{s:.3f}" if s is not None else "N/A"
-            logger.info(f"  [{i+1}] score={score_s} | "
-                        f"{meta.get('law_id','')} {meta.get('exact_citation','')} | "
-                        f"content='{d['content'][:80]}...'")
-
-    search_type = CHAT_SEARCH_TYPE
-
-    # ── Lookup: filtered search → scroll fallback ─────────────────────────
-    if query_type == "lookup" and search_params.get("article_no"):
-        logger.info(f"[retrieve:lookup] query='{query[:100]}' | filters={merged_filters}")
-
-        response = search_service.search(
-            query=query,
-            top_k=CHAT_TOP_K,
-            filters=merged_filters,
-            search_type=search_type,
-        )
-
-        if not response.results:
-            logger.info("[retrieve:lookup] search empty → scroll fallback")
-            response = search_service.lookup_by_filter(
-                filters=search_params,
-                limit=CHAT_TOP_K,
+            logger.info(
+                f"  [{i+1}] score={score_s} | "
+                f"{meta.get('law_id','')} {meta.get('exact_citation','')} | "
+                f"content='{d['content'][:80]}...'"
             )
 
-        docs = [
-            {
-                "id": str(chunk.id),
-                "content": chunk.content,
-                "score": chunk.score,
-                "metadata": chunk.metadata or {},
-            }
-            for chunk in response.results
-        ]
-        logger.info(f"[retrieve:lookup] {len(docs)} results")
+    logger.info(f"[retrieve] query='{query[:100]}' | query_type={query_type} | filters={merged_filters}")
+
+    retrieval_start = datetime.now(timezone.utc)
+    base_retriever = CustomSearchServiceRetriever(
+        search_service=search_service,
+        query_type=query_type,
+        search_params=merged_filters or {}
+    )
+
+    try:
+        raw_docs = base_retriever._get_relevant_documents(query, run_manager=None)
+    except Exception as exc:
+        logger.error(f"[retrieve] base retrieval failed: {exc}")
+        raw_docs = []
+
+    retrieve_elapsed = (datetime.now(timezone.utc) - retrieval_start).total_seconds()
+    logger.info(f"[retrieve] raw retrieval docs={len(raw_docs)} time={retrieve_elapsed:.3f}s")
+
+    reranker_model = _reranker_model
+    if reranker_model is None or not raw_docs:
+        if reranker_model is None:
+            logger.warning("[retrieve] reranker unavailable, returning raw docs")
+        docs = []
+        for doc in raw_docs:
+            meta = doc.metadata.copy()
+            docs.append({
+                "id": str(meta.get("id", "")),
+                "content": doc.page_content,
+                "score": meta.get("score"),
+                "metadata": meta,
+            })
+        logger.info(f"[retrieve] finalized {len(docs)} docs without rerank")
         _log_top(docs)
         return {"retrieved_docs": docs}
 
-    # ── Semantic: hybrid + adaptive score filtering ───────────────────────
-    logger.info(f"[retrieve:{search_type}] query='{query[:100]}' | top_k={CHAT_TOP_K} | "
-                f"filters={merged_filters}")
+    rerank_start = datetime.now(timezone.utc)
+    try:
+        pairs = [[query, doc.page_content] for doc in raw_docs]
+        scores = reranker_model.predict(pairs)
+        if hasattr(scores, "tolist"):
+            scores = scores.tolist()
+        scores = list(scores)
 
-    response = search_service.search(
-        query=query,
-        top_k=CHAT_TOP_K,
-        filters=merged_filters,
-        search_type=search_type,
-    )
+        reranked = []
+        for doc, score in zip(raw_docs, scores):
+            score_val = float(score)
+            if score_val >= ABSOLUTE_MIN_SCORE:
+                reranked.append((score_val, doc))
 
-    if not response.results:
-        logger.info(f"[retrieve:{search_type}] no results")
-        return {"retrieved_docs": []}
-
-    raw_scores = [c.score for c in response.results if c.score is not None]
-    if raw_scores:
-        logger.info(f"[retrieve:{search_type}] raw={len(response.results)} | "
-                    f"scores: min={min(raw_scores):.3f} max={max(raw_scores):.3f} "
-                    f"avg={sum(raw_scores)/len(raw_scores):.3f}")
-
-    sorted_results = sorted(response.results, key=lambda c: c.score or 0, reverse=True)
-    top1_score = sorted_results[0].score or 0
-
-    # Adaptive margin for hybrid/rerank vs dense/cosine
-    if top1_score > 2.0:
-        margin = SCORE_DROP_MARGIN_RERANK
-    else:
-        margin = SCORE_DROP_MARGIN_COSINE
-
-    adaptive_threshold = max(top1_score - margin, ABSOLUTE_MIN_SCORE)
-
-    docs = []
-    kept_ids: set[str] = set()
-    for chunk in sorted_results:
-        score = chunk.score or 0
-        if score >= adaptive_threshold or len(docs) < MIN_KEEP_DOCS:
-            cid = str(chunk.id)
-            docs.append({
-                "id": cid,
-                "content": chunk.content,
-                "score": chunk.score,
-                "metadata": chunk.metadata or {},
-            })
-            kept_ids.add(cid)
-
-    # Article sibling grouping: if D107-K2 is kept, also include D107-K1
-    kept_articles: set[tuple] = set()
-    for doc in docs:
-        meta = doc.get("metadata", {})
-        law_id = meta.get("law_id")
-        article_no = meta.get("article_no")
-        if law_id and article_no is not None:
-            kept_articles.add((law_id, int(article_no)))
-
-    siblings_added = 0
-    if kept_articles:
-        for chunk in sorted_results:
-            cid = str(chunk.id)
-            if cid in kept_ids:
-                continue
-            meta = chunk.metadata or {}
-            law_id = meta.get("law_id")
-            article_no = meta.get("article_no")
-            if law_id and article_no is not None and (law_id, int(article_no)) in kept_articles:
+        if not reranked:
+            logger.warning("[retrieve] reranker filtered everything out, returning raw docs")
+            docs = []
+            for doc in raw_docs:
+                meta = doc.metadata.copy()
                 docs.append({
-                    "id": cid,
-                    "content": chunk.content,
-                    "score": chunk.score,
+                    "id": str(meta.get("id", "")),
+                    "content": doc.page_content,
+                    "score": meta.get("score"),
                     "metadata": meta,
                 })
-                kept_ids.add(cid)
-                siblings_added += 1
+            _log_top(docs)
+            return {"retrieved_docs": docs}
 
-    # Enrich primary article context: include missing clauses of top-1 article
-    lookup_added = 0
-    if sorted_results:
-        top_meta = sorted_results[0].metadata or {}
-        top_law_id = top_meta.get("law_id")
-        top_article_no = top_meta.get("article_no")
-        if top_law_id and top_article_no is not None:
-            try:
-                sibling_response = search_service.lookup_by_filter(
-                    filters={"law_id": top_law_id, "article_no": int(top_article_no)},
-                    limit=max(CHAT_TOP_K, 20),
-                )
-                for chunk in sibling_response.results:
-                    cid = str(chunk.id)
-                    if cid in kept_ids:
-                        continue
-                    docs.append({
-                        "id": cid,
-                        "content": chunk.content,
-                        "score": chunk.score,
-                        "metadata": chunk.metadata or {},
-                    })
-                    kept_ids.add(cid)
-                    lookup_added += 1
-            except Exception as exc:
-                logger.warning(f"[retrieve:{search_type}] sibling lookup skipped: {exc}")
+        reranked.sort(key=lambda item: item[0], reverse=True)
+        docs = []
+        for score_val, doc in reranked:
+            meta = doc.metadata.copy()
+            meta["relevance_score"] = score_val
+            docs.append({
+                "id": str(meta.get("id", "")),
+                "content": doc.page_content,
+                "score": score_val,
+                "metadata": meta,
+            })
 
-    logger.info(f"[retrieve:{search_type}] adaptive (threshold={adaptive_threshold:.3f}): "
-                f"{len(docs)} docs kept (siblings_added={siblings_added}, lookup_added={lookup_added})")
-    _log_top(docs)
-    return {"retrieved_docs": docs}
-
+        rerank_elapsed = (datetime.now(timezone.utc) - rerank_start).total_seconds()
+        logger.info(f"[retrieve] rerank time={rerank_elapsed:.3f}s | kept={len(docs)}/{len(raw_docs)}")
+        logger.info(f"[retrieve] finalized {len(docs)} reranked docs")
+        _log_top(docs)
+        return {"retrieved_docs": docs}
+    except Exception as exc:
+        logger.error(f"[retrieve] direct rerank failed: {exc}")
+        docs = []
+        for doc in raw_docs:
+            meta = doc.metadata.copy()
+            docs.append({
+                "id": str(meta.get("id", "")),
+                "content": doc.page_content,
+                "score": meta.get("score"),
+                "metadata": meta,
+            })
+        logger.info(f"[retrieve] finalized {len(docs)} docs after rerank fallback")
+        _log_top(docs)
+        return {"retrieved_docs": docs}
 
 def retrieve_rag_and_web_context(state: CCMGState) -> dict:
     """Run RAG retrieval and web search in parallel, then merge outputs."""
     query = state["query"]
-    query_type = state.get("query_type", "")
     web_service = get_web_search_service()
 
-    use_web = query_type in {"mcq", "lookup", "concept"}
+    use_web = _should_use_web_search(state)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         rag_future = executor.submit(retrieve, state)
@@ -912,6 +1246,30 @@ def retrieve_rag_and_web_context(state: CCMGState) -> dict:
 
 # ─── Node 4: grade_documents (heuristic — no LLM) ────────────────────────────
 
+def _compute_grade_threshold(
+    top1_score: float,
+    *,
+    is_followup_initial: bool = False,
+) -> tuple[float, str]:
+    """
+    Compute relevance threshold with separate follow-up penalties per score domain.
+
+    Cosine / RRF / hybrid scores live in [0, 1] — threshold is capped at COSINE_THRESHOLD_CAP.
+    Cross-encoder rerank scores are on a higher scale (often > 2) — separate base + penalty.
+
+    Returns:
+        (threshold, score_domain) where score_domain is ``cosine`` or ``rerank``.
+    """
+    if top1_score > RERANK_SCORE_DOMAIN_MIN:
+        base = GRADE_TOP1_MIN_RERANK
+        penalty = FOLLOWUP_PENALTY_RERANK if is_followup_initial else 0.0
+        return base + penalty, "rerank"
+
+    base = GRADE_TOP1_MIN_COSINE
+    penalty = FOLLOWUP_PENALTY_COSINE if is_followup_initial else 0.0
+    return min(base + penalty, COSINE_THRESHOLD_CAP), "cosine"
+
+
 def grade_documents(state: CCMGState) -> dict:
     """Relevance check based on top-1 score — no LLM call needed."""
     docs = state.get("retrieved_docs", [])
@@ -926,16 +1284,25 @@ def grade_documents(state: CCMGState) -> dict:
         return {"docs_relevant": False}
 
     top1_score = max(scores)
-    
-    # Stricter threshold for follow-ups that haven't been rewritten yet
-    is_followup_initial = state.get("is_followup") and state.get("retrieval_retry", 0) == 0
-    base_threshold = GRADE_TOP1_MIN_RERANK if top1_score > 2.0 else GRADE_TOP1_MIN_COSINE
-    threshold = base_threshold + (0.5 if is_followup_initial else 0)
-    
+
+    # Stricter threshold only for concept follow-ups (aligned with route_after_grading)
+    is_followup_initial = (
+        bool(state.get("is_followup"))
+        and state.get("retrieval_retry", 0) == 0
+        and state.get("query_type") == "concept"
+    )
+    threshold, score_domain = _compute_grade_threshold(
+        top1_score,
+        is_followup_initial=is_followup_initial,
+    )
     is_relevant = top1_score >= threshold
 
-    logger.info(f"[grade] {len(docs)} docs | top1={top1_score:.3f} | "
-                f"threshold={threshold} → {'relevant' if is_relevant else 'irrelevant'}")
+    logger.info(
+        f"[grade] {len(docs)} docs | top1={top1_score:.3f} | "
+        f"threshold={threshold:.3f} domain={score_domain} "
+        f"followup_penalty={is_followup_initial} -> "
+        f"{'relevant' if is_relevant else 'irrelevant'}"
+    )
     return {"docs_relevant": is_relevant}
 
 
@@ -966,7 +1333,7 @@ def _build_rewrite_query(llm: BaseChatModel):
 
         prompt_messages = [{"role": "user", "content": prompt}]
         _dump_prompt_trace("rewrite", query, prompt_messages)
-        response = llm.invoke(prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, 220)
         _log_llm_usage(response, "rewrite")
         rewritten = response.content if isinstance(response.content, str) else str(response.content)
         rewritten = rewritten.strip()
@@ -1046,7 +1413,7 @@ def _build_summarize_history(llm: BaseChatModel):
 
         prompt_messages = [{"role": "user", "content": prompt}]
         _dump_prompt_trace("summarize", query, prompt_messages)
-        response = llm.invoke(prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, 500)
         _log_llm_usage(response, "summarize")
         new_summary = response.content if isinstance(response.content, str) else str(response.content)
         new_summary = new_summary.strip()
@@ -1069,9 +1436,12 @@ def _build_generate(llm: BaseChatModel):
         query = state["query"]
         query_type = state.get("query_type", "concept")
         docs = state.get("retrieved_docs", [])
-        web_text_blocks = state.get("web_text_blocks", [])
-        web_markdown = (state.get("web_markdown") or "").strip()
-
+        docs_relevant = state.get("docs_relevant", True)
+        
+        if not docs or not docs_relevant:
+            logger.info("[generate] fallback triggered due to empty or irrelevant context")
+            return {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
+            
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
             law_id = meta.get("law_id", "")
@@ -1085,11 +1455,13 @@ def _build_generate(llm: BaseChatModel):
                 point or "",
             )
 
-        docs = sorted(docs, key=_doc_sort_key)
+        docs = _prepare_docs_for_generation(sorted(docs, key=_doc_sort_key), query_type)
+        web_text_blocks: list[str] = []
+        web_markdown = _prepare_web_context(state)
 
         logger.info(
             f"[generate] query_type={query_type} | query='{query[:80]}' | "
-            f"context_docs={len(docs)} | web_blocks={len(web_text_blocks)}"
+            f"context_docs={len(docs)} | web_context={'yes' if web_markdown else 'no'}"
         )
 
         context_parts = []
@@ -1135,16 +1507,20 @@ def _build_generate(llm: BaseChatModel):
                 "   ĐỊNH DẠNG XUẤT (bắt buộc): **Đáp án đúng** → dòng trống → **Căn cứ pháp lý** → 📌 + blockquote "
                 "(CHỈ nội dung luật trong `>`) → dòng trống → **Giải thích** → dòng trống → "
                 "**Tại sao các đáp án khác sai**. CẤM ghép **Giải thích** hoặc **Tại sao...** "
-                "trên cùng dòng với nội dung blockquote hoặc với nhau.\n\n"
+                "trên cùng dòng với nội dung blockquote hoặc với nhau.\n"
+                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 10-12 dòng.\n\n"
             )
         else:
             # lookup / concept: keep it clean, no MCQ steps, no self-intro, no closing suggestion
             intent_block = (
                 "Hướng dẫn trả lời:\n"
                 "   - Câu hỏi này KHÔNG PHẢI trắc nghiệm. KHÔNG dùng định dạng 'Đáp án đúng: X'.\n"
+                "   - Nếu context lấy từ ngân hàng câu hỏi, chỉ dùng phần giải thích và căn cứ pháp lý; "
+                "KHÔNG nhắc phương án A/B/C/D, KHÔNG viết 'Tại sao các đáp án khác sai'.\n"
                 "   - KHÔNG giới thiệu bản thân ở đầu câu trả lời.\n"
                 "   - KHÔNG kết thúc bằng câu gợi ý hỏi thêm.\n"
                 "   - Trả lời ĐÚNG TRỌNG TÂM câu hỏi rồi dừng.\n"
+                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 8-10 dòng.\n"
                 "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
                 "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
                 "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
@@ -1156,10 +1532,9 @@ def _build_generate(llm: BaseChatModel):
         user_content = (
             f"{intent_block}"
             "Yêu cầu nguồn tham khảo:\n"
-            "1) BẮT BUỘC kết hợp cả tài liệu RAG nội bộ và thông tin web.\n"
-            "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn từ cả hai, trích căn cứ pháp lý từ RAG.\n"
-            "3) Khi RAG chưa đủ rõ/thiếu chi tiết: được phép nghiêng nhẹ theo web để hoàn thiện diễn giải.\n"
-            "4) Khi RAG và web có dấu hiệu mâu thuẫn: nêu rõ điểm khác biệt, "
+            "1) Ưu tiên tuyệt đối tài liệu RAG nội bộ; web chỉ dùng khi thực sự cần.\n"
+            "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn, trích căn cứ pháp lý từ RAG.\n"
+            "3) Khi RAG và web có dấu hiệu mâu thuẫn: nêu ngắn gọn điểm khác biệt, "
             "ưu tiên phần có căn cứ điều-khoản rõ ràng.\n"
             "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc cách diễn đạt nào "
             "cho thấy câu trả lời lấy từ web.\n"
@@ -1177,7 +1552,7 @@ def _build_generate(llm: BaseChatModel):
             {"role": "user", "content": user_content},
         ]
         _dump_prompt_trace("generate", query, prompt_messages)
-        response = llm.invoke(prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, _answer_token_limit(query_type))
         _log_llm_usage(response, "generate")
 
         content = response.content
@@ -1213,7 +1588,7 @@ def _build_generate_greeting(llm: BaseChatModel):
             {"role": "user", "content": query},
         ]
         _dump_prompt_trace("generate_greeting", query, prompt_messages)
-        response = llm.invoke(prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, _answer_token_limit("greeting"))
         _log_llm_usage(response, "generate_greeting")
 
         content = response.content

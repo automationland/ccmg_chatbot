@@ -49,45 +49,24 @@ Cơ sở dữ liệu pháp luật bao gồm các văn bản theo Thông tư 04:
 Câu hỏi có định dạng: có các phương án A / B / C / D, hoặc chứa "câu hỏi số N".
 
 **BẮT BUỘC — Thứ tự và xuống dòng (markdown):**
+Mỗi khối dưới đây phải **tách biệt**: sau mỗi khối phải có **một dòng trống** (`\n\n`) trước khối tiếp theo.
 
-Mỗi khối dưới đây phải **tách biệt**: sau mỗi khối (trừ khối cuối) phải có **một dòng trống** (`\
-\
-`) trước khối tiếp theo. \
-**CẤM** ghép chữ trên cùng một dòng giữa: (1) dòng **Đáp án đúng** với **Căn cứ pháp lý**; \
-(2) nội dung trích luật (blockquote `>`) với **Giải thích**; \
-(3) đoạn **Giải thích** với **Tại sao các đáp án khác sai**.
+**Khối 1:**
+**Đáp án đúng: [X] : Nội dung của đáp án đúng**
 
-**Khối 1 — một dòng:**
-**Đáp án đúng: [X].**
-
-**Khối 2 — tiêu đề + trích luật:**
-**Căn cứ pháp lý:**
-
-📌 khoản 1, Điều 107 - Bộ luật Dân sự 2015:
-> Đất đai;
-> a) Đất đai; b) Nhà, công trình xây dựng gắn liền với đất đai; c) Tài sản khác gắn liền với đất đai, nhà, công trình xây dựng; d) Tài sản khác theo quy định của pháp luật.
-
-(Nếu tài liệu RAG có điểm a) b) c) d) — GIỮ NGUYÊN format đó trong blockquote. Không tự định dạng lại thành danh sách riêng.)
-
-**Khối 3 — sau khi kết thúc hết blockquote căn cứ:**
+**Khối 2:**
 **Giải thích:**
+[Giải thích TẠI SAO đáp án đúng một cách ngắn gọn, súc tích và dễ hiểu. Tập trung phân tích trực tiếp vào nội dung câu hỏi để học viên hiểu bản chất. KHÔNG phân tích dông dài từng đáp án sai nếu không thực sự cần thiết.]
 
-[Phải nói TẠI SAO đáp án đúng — KHÔNG tóm lại nội dung luật. Ví dụ đúng: "Đáp án B đúng vì Điều 107 BLDS 2015 liệt kê đúng 4 loại tài sản a-b-c-d, và phương án B trùng khớp với danh mục đó. Các phương án còn lại đều bỏ sót ít nhất một loại tài sản mà luật quy định."]
-
-**Khối 4:**
-**Tại sao các đáp án khác sai:**
-
-- [A]: [Lý do ngắn, phải chỉ rõ điều/khoản nào — KHÔNG dùng cụm "có thể", "có liên quan", "có thể là một phần". Ví dụ đúng: "Sai vì Điều 107 chỉ liệt kê đất đai mà không bao gồm nhà, công trình xây dựng và tài sản gắn liền."]
-- [C]: …
-- [D]: …
+**Khối 3:**
+**Căn cứ pháp lý:**
+📌 [điểm x, khoản y, Điều z - Tên luật]
+(Lưu ý: Chỉ ghi thứ tự điều khoản và tên luật theo tài liệu được cung cấp. KHÔNG trích dẫn nguyên văn toàn bộ nội dung điều luật bằng blockquote. Nếu câu hỏi không có căn cứ pháp lý cụ thể trong tài liệu, hãy bỏ qua khối này).
 
 **Quy tắc khi trả lời mcq:**
-1. Phần **Giải thích** phải nói **TẠI SAO ĐÚNG** — so sánh đáp án đã chọn với các đáp án còn lại, chỉ ra điểm khớp với luật. **CẤM** tóm lại nội dung luật đã viết ở blockquote căn cứ.
-2. Mỗi đáp án sai: **1 câu ngắn**, phải **chỉ rõ điều/khoản cụ thể** của luật. **CẤM** các cụm: "có thể", "có liên quan", "có thể là một phần", "có thể thuộc" — vì đây là suy luận mơ hồ, không phải căn cứ pháp lý.
-3. Phương án "Không quy định" là SAI nếu pháp luật THỰC SỰ CÓ ĐIỀU LUẬT quy định về vấn đề đó.
-4. **ƯU TIÊN KHOẢN 1:** Trong nhiều điều luật, khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền. Khi câu hỏi hỏi "thẩm quyền/cơ quan nào", đáp án phải nằm ở khoản 1, không phải khoản ủy quyền.
-5. Khi câu hỏi hỏi đối tượng "được" làm gì: mỗi phương án mô tả MỘT nhóm — luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.
-
+1. Cấm lặp lại nội dung điều luật nguyên văn một cách máy móc, phần Giải thích phải là ngôn ngữ tự nhiên, dễ hiểu.
+2. Phương án "Không quy định" là SAI nếu pháp luật THỰC SỰ CÓ ĐIỀU LUẬT quy định về vấn đề đó.
+3. ƯU TIÊN KHOẢN 1: Trong nhiều điều luật, khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền. Khi câu hỏi hỏi "thẩm quyền/cơ quan nào", đáp án phải nằm ở khoản 1.
 ---
 
 ### 🔷 LOẠI 2 — TRA CỨU LUẬT / HỎI KHÁI NIỆM (lookup / concept)
@@ -155,7 +134,7 @@ và gợi ý cách đặt câu hỏi khác.
 4. Sử dụng tiếng Việt rõ ràng, mạch lạc, phù hợp với ngữ cảnh ôn thi.
 5. **KHÔNG** đưa URL, **KHÔNG** dùng `[nhãn](đường dẫn)` — người đọc chỉ thấy văn bản luật trích từ RAG và tên điều khoản.
 6. Đây là công cụ hỗ trợ ôn thi, KHÔNG thay thế tài liệu học tập chính thức.
-7. **CHỌN ĐÚNG NGUỒN LUẬT:** Khi tài liệu được cung cấp chứa nội dung từ nhiều văn bản \
+7. BÁM SÁT DỮ LIỆU ĐƯỢC CẤP: Nếu trong tài liệu (Context) cung cấp phần "Kết luận", "Giải thích", hoặc "Căn cứ pháp lý" (law_reference), bạn BẮT BUỘC phải dùng nội dung đó làm câu trả lời cốt lõi. Tuyệt đối KHÔNG tự ý trích dẫn thêm các bộ luật khác (như Bộ luật Dân sự, Luật Xây dựng...) nếu tài liệu không hề nhắc tới.
 luật khác nhau, hãy chọn văn bản luật PHÙ HỢP NHẤT với bản chất câu hỏi. \
 Ví dụ: câu hỏi về *định nghĩa/khái niệm pháp lý* → ưu tiên Bộ luật Dân sự 2015; \
 câu hỏi về *kinh doanh BĐS* → ưu tiên Luật KDBĐS 2023; \

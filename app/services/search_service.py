@@ -31,6 +31,10 @@ class SearchService:
         sparse_candidates: Optional[int] = None,
         rrf_candidates: Optional[int] = None,
         enrich_cross_refs: bool = True,
+        collection_name: Optional[str] = None,
+        vector_name: Optional[str] = None,
+        sparse_vector_name: Optional[str] = None,
+        use_colbert: Optional[bool] = None,
     ) -> SearchResponse:
         """
         Search for relevant documents and return a typed SearchResponse.
@@ -59,6 +63,10 @@ class SearchService:
                 dense_candidates=dense_candidates,
                 sparse_candidates=sparse_candidates,
                 rrf_candidates=rrf_candidates,
+                collection_name=collection_name,
+                vector_name=vector_name,
+                sparse_vector_name=sparse_vector_name,
+                use_colbert=use_colbert,
             )
             chunks = [
                 DocumentChunk(
@@ -77,7 +85,8 @@ class SearchService:
             ref_count = sum(len(c.references or []) for c in chunks)
             logger.info(
                 f"Search done: {len(chunks)} chunks, "
-                f"search_type={search_type}, refs={ref_count}, time={execution_time}s"
+                f"search_type={search_type}, collection={collection_name or self.qdrant.collection_name}, "
+                f"vector={vector_name or '-'}, refs={ref_count}, time={execution_time}s"
             )
             return SearchResponse(
                 query=query,
@@ -140,6 +149,7 @@ class SearchService:
         self,
         filters: Dict[str, Any],
         limit: int = 10,
+        collection_name: Optional[str] = None,
     ) -> SearchResponse:
         """
         Exact payload lookup — no vector search, no embedding.
@@ -153,6 +163,7 @@ class SearchService:
             raw = self.qdrant.scroll_by_filter(
                 filter_conditions=filters,
                 limit=limit,
+                collection_name=collection_name,
             )
             execution_time = round(time.perf_counter() - start_time, 4)
             chunks = [

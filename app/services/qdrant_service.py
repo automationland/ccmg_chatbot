@@ -411,6 +411,10 @@ class QdrantManager:
         dense_candidates: Optional[int] = None,
         sparse_candidates: Optional[int] = None,
         rrf_candidates: Optional[int] = None,
+        collection_name: Optional[str] = None,
+        vector_name: Optional[str] = None,
+        sparse_vector_name: Optional[str] = None,
+        use_colbert: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for similar documents.
@@ -423,12 +427,16 @@ class QdrantManager:
             dense_candidates: Stage-1 dense retrieval pool (hybrid only; default from settings)
             sparse_candidates: Stage-1 sparse retrieval pool (hybrid only; default from settings)
             rrf_candidates: Stage-2 RRF output passed to ColBERT (hybrid only; default from settings)
+            sparse_vector_name: Override sparse vector name (e.g. "sparse" for MCQ/concept collections)
+            use_colbert: Override ColBERT stage (False for collections without colbert vectors)
 
         Returns:
             List of search results with content and metadata
         """
         if top_k is None:
             top_k = self.settings.top_k
+        col = collection_name or self.collection_name
+        sparse_using = sparse_vector_name or self.settings.sparse_vector_name
 
         # Resolve pipeline sizes – caller overrides settings; fall back to settings defaults
         n_dense = dense_candidates if dense_candidates is not None else self.settings.hybrid_dense_candidates
@@ -442,7 +450,9 @@ class QdrantManager:
 
         # Determine which vectors to use based on search_type
         normalized_type = self._normalize_search_type(search_type)
-        use_dense, use_sparse, use_colbert = self._resolve_enabled_vectors(normalized_type)
+        use_dense, use_sparse, use_colbert_resolved = self._resolve_enabled_vectors(normalized_type)
+        if use_colbert is not None:
+            use_colbert_resolved = use_colbert and self.colbert_enabled
 
         dense_query_vector = self.embed_text(query) if use_dense else None
 
@@ -468,16 +478,33 @@ class QdrantManager:
         # dense / sparse / colbert – single-stage shortcut modes
         # ─────────────────────────────────────────────────────────────────────
 
-        if normalized_type in ("hybrid", "hybrid_rrf"):
+        if vector_name:
+            if dense_query_vector is None:
+                dense_query_vector = self.embed_text(query)
+            response = self.client.query_points(
+                collection_name=col,
+                query=dense_query_vector,
+                using=vector_name,
+                query_filter=search_filter,
+                limit=top_k,
+                with_payload=True,
+            )
+
+        elif normalized_type in ("hybrid", "hybrid_rrf"):
             # Determine which sub-stages are actually enabled
             has_dense = use_dense and dense_query_vector is not None
             has_sparse = use_sparse
-            has_colbert = use_colbert
+            has_colbert = use_colbert_resolved
 
             if not has_dense and not has_sparse:
                 raise ValueError(
                     "Hybrid search requires at least dense or sparse vectors to be enabled."
                 )
+
+            logger.debug(
+                f"Hybrid search collection={col} dense={has_dense} sparse={has_sparse} "
+                f"colbert={has_colbert} sparse_vector={sparse_using}"
+            )
 
             # Stage 1 – build parallel retrieval prefetches
             stage1_prefetches: List[Prefetch] = []
@@ -500,7 +527,7 @@ class QdrantManager:
                             indices=sparse_query["indices"],
                             values=sparse_query["values"],
                         ),
-                        using=self.settings.sparse_vector_name,
+                        using=sparse_using,
                         limit=n_sparse,
                         filter=search_filter,
                     )
@@ -513,7 +540,7 @@ class QdrantManager:
                 if len(stage1_prefetches) == 1:
                     # Only one retriever, skip RRF, feed directly to ColBERT
                     response = self.client.query_points(
-                        collection_name=self.collection_name,
+                        collection_name=col,
                         prefetch=stage1_prefetches,
                         query=colbert_query,
                         using=self.settings.colbert_vector_name,
@@ -523,7 +550,7 @@ class QdrantManager:
                 else:
                     # Stage 2: RRF fusion as inner prefetch, then ColBERT rerank
                     response = self.client.query_points(
-                        collection_name=self.collection_name,
+                        collection_name=col,
                         prefetch=[
                             Prefetch(
                                 prefetch=stage1_prefetches,
@@ -537,19 +564,19 @@ class QdrantManager:
                         with_payload=True,
                     )
             elif len(stage1_prefetches) >= 2:
-                # ColBERT disabled → stage1 + RRF only
+                # ColBERT disabled → Stage 1 + Stage 2 RRF (MCQ/concept collections)
                 response = self.client.query_points(
-                    collection_name=self.collection_name,
+                    collection_name=col,
                     prefetch=stage1_prefetches,
                     query=FusionQuery(fusion=Fusion.RRF),
-                    limit=top_k,
+                    limit=n_rrf,
                     with_payload=True,
                 )
             else:
                 # Single retriever, no ColBERT → direct query
                 pf = stage1_prefetches[0]
                 response = self.client.query_points(
-                    collection_name=self.collection_name,
+                    collection_name=col,
                     query=pf.query,
                     using=pf.using,
                     query_filter=search_filter,
@@ -561,7 +588,7 @@ class QdrantManager:
             if not use_dense or dense_query_vector is None:
                 raise ValueError("Dense search is disabled in settings.")
             response = self.client.query_points(
-                collection_name=self.collection_name,
+                collection_name=col,
                 query=dense_query_vector,
                 using=self.settings.dense_vector_name,
                 query_filter=search_filter,
@@ -574,23 +601,23 @@ class QdrantManager:
                 raise ValueError("Sparse search is disabled in settings.")
             sparse_query = self._embed_sparse_batch([query])[0]
             response = self.client.query_points(
-                collection_name=self.collection_name,
+                collection_name=col,
                 query=SparseVector(
                     indices=sparse_query["indices"],
                     values=sparse_query["values"],
                 ),
-                using=self.settings.sparse_vector_name,
+                using=sparse_using,
                 query_filter=search_filter,
                 limit=top_k,
                 with_payload=True,
             )
 
         else:  # colbert
-            if not use_colbert:
+            if not use_colbert_resolved:
                 raise ValueError("ColBERT search is disabled in settings.")
             colbert_query = self._embed_colbert_batch([query])[0]
             response = self.client.query_points(
-                collection_name=self.collection_name,
+                collection_name=col,
                 query=colbert_query,
                 using=self.settings.colbert_vector_name,
                 query_filter=search_filter,
@@ -602,11 +629,49 @@ class QdrantManager:
             {
                 'id': str(point.id),
                 'score': point.score,
-                'content': point.payload.get('content', ''),
-                'metadata': {k: v for k, v in point.payload.items() if k != 'content'}
+                'content': self._payload_to_content(point.payload or {}),
+                'metadata': {k: v for k, v in (point.payload or {}).items() if k != 'content'}
             }
             for point in response.points
         ]
+
+    @staticmethod
+    def _payload_to_content(payload: Dict[str, Any]) -> str:
+        content = payload.get("content")
+        if content:
+            return str(content)
+
+        question = payload.get("question")
+        options = payload.get("options")
+        answer_text = payload.get("answer_text")
+        correct_answer = payload.get("correct_answer")
+        explanation = payload.get("explanation")
+        law_reference = payload.get("law_reference")
+
+        parts: List[str] = []
+        if question:
+            parts.append(f"Question: {question}")
+
+        if isinstance(options, dict):
+            option_lines = [
+                f"{letter}. {options.get(letter)}"
+                for letter in ("A", "B", "C", "D", "E")
+                if options.get(letter)
+            ]
+            if option_lines:
+                parts.append("Options:\n" + "\n".join(option_lines))
+
+        if answer_text:
+            parts.append(f"Answer: {answer_text}")
+        elif correct_answer:
+            parts.append(f"Correct answer: {correct_answer}")
+
+        if explanation:
+            parts.append(f"Explanation: {explanation}")
+        if law_reference:
+            parts.append(f"Legal reference: {law_reference}")
+
+        return "\n\n".join(parts)
 
     def scroll_by_filter(
         self,
