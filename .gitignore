@@ -57,7 +57,8 @@ htmlcov/
 .agent
 
 # data/
-
+data/processed/
+data/raw/ 
 # /tests
 
 # examples/
@@ -70,3 +71,7 @@ data/eval_results/
 /public/
 
 /plan-new-features/
+
+
+app/debug.py
+app/scripts 

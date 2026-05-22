@@ -20,7 +20,8 @@ from app.agents.graph import (
     route_after_classify,
     route_after_grading,
     CCMGState,
-    GRADE_TOP1_MIN,
+    GRADE_TOP1_MIN_COSINE,
+    _compute_grade_threshold,
     _build_history_context,
     _build_summarize_history,
     build_ccmg_graph,
@@ -175,9 +176,31 @@ class TestGradeDocuments:
         assert result["docs_relevant"] is False
 
     def test_borderline_score(self):
-        docs = [{"id": "1", "content": "test", "score": GRADE_TOP1_MIN, "metadata": {}}]
+        docs = [{"id": "1", "content": "test", "score": GRADE_TOP1_MIN_COSINE, "metadata": {}}]
         result = grade_documents(_make_state(retrieved_docs=docs))
         assert result["docs_relevant"] is True
+
+    def test_mcq_top1_cosine_not_blocked_by_followup_flag(self):
+        """MCQ + top1=1.0 must pass; follow-up penalty applies only to concept."""
+        docs = [{"id": "1", "content": "test", "score": 1.0, "metadata": {}}]
+        result = grade_documents(
+            _make_state(
+                query_type="mcq",
+                is_followup=True,
+                retrieved_docs=docs,
+            )
+        )
+        assert result["docs_relevant"] is True
+
+    def test_cosine_threshold_never_exceeds_cap_with_followup(self):
+        threshold, domain = _compute_grade_threshold(0.95, is_followup_initial=True)
+        assert domain == "cosine"
+        assert threshold <= 0.99
+
+    def test_compute_grade_threshold_rerank_domain(self):
+        threshold, domain = _compute_grade_threshold(5.0, is_followup_initial=True)
+        assert domain == "rerank"
+        assert threshold == 5.0  # 4.5 + 0.5
 
 
 # ─── finalize ──────────────────────────────────────────────────────────────────

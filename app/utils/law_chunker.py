@@ -33,6 +33,8 @@ from app.utils.docx_reader import read_docx
 ROMAN_MAP = {'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
 
 
+
+
 def roman_to_int(s: str) -> Optional[int]:
     """Chuyển đổi số La Mã sang số nguyên."""
     s = s.upper().strip()
@@ -48,7 +50,7 @@ def roman_to_int(s: str) -> Optional[int]:
             prev = val
     return total
 
-
+"Chương > Mục > Điều > Khoản > Điểm   ----------- Chương IX : luật bất động sản  " 
 def chapter_to_int(s: str) -> Optional[int]:
     """Chuyển đổi số Chương (La Mã hoặc Ả Rập) sang số nguyên."""
     s = s.strip().upper()
@@ -197,7 +199,7 @@ def chunk_law_document(
         print("   🔄 Chunking law document with strict parsing...")
 
     lines = normalize_lines(text)
-
+    "Chương > Mục > Điều > Khoản > Điểm   ----------- Chương IX : luật bất động sản  " 
     # ===== REGEX PATTERNS =====
     # ĐIỀU — "Điều <số>."
     ARTICLE_RE = re.compile(r'^Điều\s+(\d+)\s*[\.:]?\s*(.*)$', re.UNICODE)
@@ -209,6 +211,7 @@ def chunk_law_document(
     CLAUSE_RE = re.compile(r'^\s*(\d+)\.\s*(.*)$', re.UNICODE)
     # ĐIỂM — "<chữ cái>) hoặc <chữ cái>. <nội dung>" (a) b) hoặc a. b. ...)
     POINT_RE = re.compile(r'^\s*([a-zA-ZđĐ])[\)\.] ?(.*)$', re.UNICODE)
+    
     # CROSS-REFERENCE — hỗ trợ nhiều điều (vd: "tại các điều 228, 229, 230 và 236")
     CROSS_REF_RE = re.compile(
         r'(?:các\s+)?điều\s+((?:\d+\b(?:[,\s]*và\s+|,\s*|\s*)?)+)',
