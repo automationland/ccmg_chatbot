@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     tavily_api_keys: List[str] = []
     web_search_provider: str = "serpapi"
+    groq_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
 
     llm_model: str = "gemini-2.5-flash"
@@ -116,6 +117,14 @@ class Settings(BaseSettings):
     # Output directories
     data_dir: str = "data"
     law_chunks_dir: str = "data/law_chunks"
+
+    # Mem0 Memory Layer
+    mem0_enabled: bool = True
+    mem0_qdrant_collection: str = "mem0_memories"
+    mem0_llm_provider: str = "groq"
+    mem0_llm_model: str = "llama-3.3-70b-versatile"
+    mem0_summary_interval: int = 5
+    mem0_buffer_collection: str = "mem0_buffer"
 
     # Logging
     log_level: str = "INFO"

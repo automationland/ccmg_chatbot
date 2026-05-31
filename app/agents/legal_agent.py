@@ -33,6 +33,7 @@ from app.agents.graph import build_ccmg_graph
 from app.agents.llm_provider import build_llm
 from app.schemas.chat import DocumentChunk
 from app.services.chat_history_service import ChatHistoryService
+from app.services.memory_service import MemoryService, get_memory_service
 
 logger = logging.getLogger(__name__)
 
@@ -64,17 +65,19 @@ class LegalAgent:
         self,
         llm: BaseChatModel,
         chat_history_service: Optional[ChatHistoryService] = None,
+        memory_service: Optional[MemoryService] = None,
         checkpointer=None,
     ):
         self.llm = llm
         self.chat_history_service = chat_history_service or ChatHistoryService()
+        self.memory_service = memory_service or get_memory_service()
         self.checkpointer = checkpointer or _init_checkpointer()
 
         self.graph = build_ccmg_graph(
             llm=self.llm,
             checkpointer=self.checkpointer,
         )
-        logger.info(f"LegalAgent ready (CCMG StateGraph). LLM: {type(self.llm).__name__}")
+        logger.info(f"LegalAgent ready (CCMG StateGraph). LLM: {type(self.llm).__name__} | mem0={'enabled' if self.memory_service.enabled else 'disabled'}")
 
     async def process_message(self, request: Any) -> Dict[str, Any]:
         """
@@ -103,11 +106,17 @@ class LegalAgent:
                 }
             }
 
+            # Retrieve user memories for personalization
+            user_memories = self.memory_service.get_user_context(
+                user_id=user_id, query=request.query
+            )
+
             response = await asyncio.to_thread(
                 self.graph.invoke,
                 {
                     "messages": [{"role": "user", "content": request.query}],
                     "request_filters": getattr(request, "filters", None) or {},
+                    "user_memories": user_memories,
                 },
                 config,
             )
@@ -140,6 +149,14 @@ class LegalAgent:
             self.chat_history_service.add_message(
                 session_id, "assistant", answer,
                 sources=[s.model_dump() for s in sources],
+            )
+
+            # Store interaction in mem0 for future personalization
+            self.memory_service.record_interaction(
+                user_id=user_id,
+                query=request.query,
+                answer=answer,
+                metadata={"query_type": response.get("query_type", ""), "session_id": session_id},
             )
 
             return {

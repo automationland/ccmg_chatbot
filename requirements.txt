@@ -12,6 +12,9 @@ pymongo==4.15.4
 google-genai==1.65.0
 langchain-google-genai==3.2.0
 
+# Memory Layer
+mem0ai
+
 # Web Search
 serpapi==1.0.2
 tavily-python

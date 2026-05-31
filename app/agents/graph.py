@@ -70,9 +70,6 @@ MIN_KEEP_DOCS = 5
 GRADE_TOP1_MIN_COSINE = 0.70
 GRADE_TOP1_MIN_RERANK = 4.5
 HISTORY_MAX_MESSAGES = 6
-HISTORY_SUMMARY_TRIGGER = 12
-HISTORY_SUMMARY_ITEMS = 6
-HISTORY_SUMMARY_MAX_LINE_CHARS = 200
 WEB_MAX_TEXT_BLOCKS = 8
 WEB_MAX_BLOCK_CHARS = 600
 PROMPT_TRACE_FILE = Path("logs/prompt_traces.json")
@@ -208,7 +205,7 @@ class CCMGState(TypedDict):
     web_text_blocks: list[str]     # external context from web search
     web_markdown: str              # merged web context markdown
     web_references: list[dict[str, str]]  # compact web reference list for UI
-    conversation_summary: str      # rolling LLM-generated summary
+    user_memories: str             # mem0 long-term memories for this user
     is_followup: bool              # force rewrite for follow-up context
 
 
@@ -991,86 +988,17 @@ def _build_rewrite_query(llm: BaseChatModel):
     return rewrite_query
 
 
-# ─── Node 6: summarize_history (LLM) ─────────────────────────────────────────
-
-def _build_summarize_history(llm: BaseChatModel):
-    def summarize_history(state: CCMGState) -> dict:
-        """
-        Build/update rolling conversation summary using LLM.
-
-        Triggered before generation. If history is short, keep existing summary unchanged.
-        """
-        query = state.get("query", "")
-        messages = state.get("messages", [])
-        existing_summary = (state.get("conversation_summary") or "").strip()
-
-        _, recent_history = _build_history_context(messages, query)
-
-        normalized: list[tuple[str, str]] = []
-        for msg in messages:
-            role, content = _normalize_message(msg)
-            if role and content:
-                normalized.append((role, content))
-
-        if normalized and normalized[-1][0] == "user" and normalized[-1][1] == (query or "").strip():
-            normalized = normalized[:-1]
-
-        if len(normalized) <= HISTORY_SUMMARY_TRIGGER:
-            logger.info("[summarize] skipped (history below trigger)")
-            return {}
-
-        older = normalized[:-HISTORY_MAX_MESSAGES]
-        brief = older[-HISTORY_SUMMARY_ITEMS:]
-        if not brief:
-            logger.info("[summarize] skipped (no older turns to summarize)")
-            return {}
-
-        lines = [
-            f"- {'User' if role == 'user' else 'Assistant'}: {content[:HISTORY_SUMMARY_MAX_LINE_CHARS]}"
-            for role, content in brief
-        ]
-        history_block = "\n".join(lines)
-
-        prompt = (
-            "Bạn đang làm nhiệm vụ tóm tắt hội thoại để duy trì ngữ cảnh cho chatbot pháp lý.\n"
-            "Hãy tạo tóm tắt ngắn gọn (3-6 bullet), giữ lại:\n"
-            "- Văn bản luật/điều khoản đã tra cứu\n"
-            "- Sở thích yêu cầu của người học (ví dụ: giải thích dễ hiểu)\n"
-            "- Các kết luận pháp lý đã nêu\n"
-            "- Câu hỏi đang theo dõi dở\n"
-            "Không thêm thông tin mới, không suy diễn.\n\n"
-            f"Tóm tắt hiện có (nếu có):\n{existing_summary or '(chưa có)'}\n\n"
-            f"Hội thoại cũ cần gộp thêm:\n{history_block}\n\n"
-            "Trả về duy nhất phần tóm tắt cập nhật bằng tiếng Việt."
-        )
-
-        prompt_messages = [{"role": "user", "content": prompt}]
-        _dump_prompt_trace("summarize", query, prompt_messages)
-        response = llm.invoke(prompt_messages)
-        _log_llm_usage(response, "summarize")
-        new_summary = response.content if isinstance(response.content, str) else str(response.content)
-        new_summary = new_summary.strip()
-
-        if not new_summary:
-            logger.info("[summarize] empty summary from model, keep existing")
-            return {}
-
-        logger.info(f"[summarize] updated summary length={len(new_summary)} chars")
-        return {"conversation_summary": new_summary}
-
-    return summarize_history
-
-
-# ─── Node 7: generate (LLM — main call) ──────────────────────────────────────
+# ─── Node 6: generate (LLM — main call) ──────────────────────────────────────
 
 def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
-        """LLM generates the answer using RAG context + SerpAPI web context."""
+        """LLM generates the answer using RAG context + SerpAPI web context + user memories."""
         query = state["query"]
         query_type = state.get("query_type", "concept")
         docs = state.get("retrieved_docs", [])
         web_text_blocks = state.get("web_text_blocks", [])
         web_markdown = (state.get("web_markdown") or "").strip()
+        user_memories = (state.get("user_memories") or "").strip()
 
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
@@ -1167,7 +1095,8 @@ def _build_generate(llm: BaseChatModel):
             "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n"
             "8) CẤM URL và cấm markdown link dạng [text](URL); mọi căn cứ phải là tên văn bản + "
             "điều/khoản và trích nội dung từ RAG.\n\n"
-            f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
+            + (f"Thông tin về học viên từ các buổi học trước:\n{user_memories}\n\n" if user_memories else "")
+            + f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
@@ -1208,9 +1137,14 @@ def _build_generate_greeting(llm: BaseChatModel):
         query = state["query"]
         logger.info(f"[generate_greeting] query='{query}'")
 
+        user_memories = (state.get("user_memories") or "").strip()
+        user_content = query
+        if user_memories:
+            user_content = f"Thông tin về học viên từ các buổi học trước:\n{user_memories}\n\nCâu hỏi: {query}"
+
         prompt_messages = [
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
-            {"role": "user", "content": query},
+            {"role": "user", "content": user_content},
         ]
         _dump_prompt_trace("generate_greeting", query, prompt_messages)
         response = llm.invoke(prompt_messages)
@@ -1235,24 +1169,62 @@ def _build_generate_greeting(llm: BaseChatModel):
     return generate_greeting
 
 
-# ─── Node 7c: generate_general_chat (no retrieval, polite refusal) ────────────
+# ─── Node 7c: generate_general_chat (LLM-aware of user memories) ─────────────
 
-def generate_general_chat(state: CCMGState) -> dict:
-    """Handle off-topic / vague questions with a polite refusal."""
-    query = state["query"]
-    logger.info(f"[generate_general_chat] off-topic query='{query[:100]}'")
+def _build_generate_general_chat(llm: BaseChatModel):
+    def generate_general_chat(state: CCMGState) -> dict:
+        """Handle off-topic questions. Uses LLM when user memories exist, otherwise
+        returns a polite refusal."""
+        query = state["query"]
+        user_memories = (state.get("user_memories") or "").strip()
+        logger.info(f"[generate_general_chat] query='{query[:100]}' | memories={bool(user_memories)}")
 
-    answer = (
-        "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
-        "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
-        "Tôi có thể giúp bạn:\n"
-        "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
-        "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
-        "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
-        "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
-    )
+        if not user_memories:
+            answer = (
+                "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
+                "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
+                "Tôi có thể giúp bạn:\n"
+                "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
+                "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
+                "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
+                "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
+            )
+        else:
+            system_prompt = (
+                "Bạn là **Trợ lý Ôn thi CCMG** — chuyên hỗ trợ học viên ôn thi sát hạch "
+                "Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
+                "Dưới đây là thông tin ghi nhớ được về học viên từ các buổi học trước:\n"
+                f"{user_memories}\n\n"
+                "Học viên đang hỏi một câu chung chung. Hãy trả lời dựa trên thông tin "
+                "đã ghi nhớ về học viên nếu có liên quan. Nếu câu hỏi không liên quan đến "
+                "học viên hoặc việc ôn thi, hãy lịch sự hướng dẫn học viên đặt câu hỏi "
+                "liên quan đến pháp luật bất động sản."
+            )
+            prompt_messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": query},
+            ]
+            _dump_prompt_trace("generate_general_chat", query, prompt_messages)
+            response = llm.invoke(prompt_messages)
+            _log_llm_usage(response, "generate_general_chat")
 
-    return {"generation": answer}
+            content = response.content
+            if isinstance(content, list):
+                answer = "".join(
+                    block.get("text", "")
+                    for block in content
+                    if isinstance(block, dict) and block.get("type") == "text"
+                )
+            else:
+                answer = str(content)
+
+            answer = _sanitize_web_source_phrasing(answer)
+            answer = _postprocess_generated_answer(answer, "general_chat")
+
+        logger.info(f"[generate_general_chat] answer length={len(answer)} chars")
+        return {"generation": answer}
+
+    return generate_general_chat
 
 
 # ─── Node 8: finalize (no LLM) ───────────────────────────────────────────────
@@ -1281,19 +1253,10 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
 def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"]:
     """
     Routing sau grade_documents.
+    Removed: summarize_history node (replaced by mem0 memory service).
 
-    TEMPORARILY DISABLED: summarize_history
-    ─────────────────────────────────────────
-    Node summarize_history (LLM call) đã bị comment tạm thời vì:
-      - Mỗi cuộc hội thoại dài → summarize_history chạy liên tục
-      - LLM gọi tóm tắt nhiều lần → tốn token rất lớn
-      - Cuộc hội thoại CCMG thiên về trả lời độc lập (1 câu hỏi), không cần memory phức tạp
-
-    Khi cần re-enable: đổi "generate" → "summarize_history" và uncomment
-    summarize_history trong build_ccmg_graph().
-
-    Flow hiện tại (summarize bị skip):
-      docs_relevant=True  → generate (trực tiếp, không tóm tắt)
+    Flow:
+      docs_relevant=True  → generate
       docs_relevant=False + retry<1 → rewrite_query → retrieve
       docs_relevant=False + retry>=1 → generate (force generate dù relevance thấp)
     """
@@ -1309,8 +1272,7 @@ def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"
         return "rewrite_query"
 
     if state.get("docs_relevant", False):
-        # SKIPPED: summarize_history (LLM summarization disabled for token savings)
-        logger.info("[route] grade → generate (summarize_history DISABLED)")
+        logger.info("[route] grade → generate")
         return "generate"
 
     if state.get("retrieval_retry", 0) >= 1:
@@ -1333,11 +1295,9 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_node("retrieve", retrieve_rag_and_web_context)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", _build_rewrite_query(llm))
-    # graph.add_node("summarize_history", _build_summarize_history(llm))
-    # NOTE: summarize_history temporarily disabled — see route_after_grading docstring.
     graph.add_node("generate", _build_generate(llm))
     graph.add_node("generate_greeting", _build_generate_greeting(llm))
-    graph.add_node("generate_general_chat", generate_general_chat)
+    graph.add_node("generate_general_chat", _build_generate_general_chat(llm))
     graph.add_node("finalize", finalize)
 
     graph.add_edge(START, "extract_query")
@@ -1346,7 +1306,6 @@ def build_ccmg_graph(llm: BaseChatModel, checkpointer=None):
     graph.add_edge("retrieve", "grade_documents")
     graph.add_conditional_edges("grade_documents", route_after_grading)
     graph.add_edge("rewrite_query", "retrieve")
-    # graph.add_edge("summarize_history", "generate")  # DISABLED: summarize_history temporarily off
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
     graph.add_edge("generate_general_chat", "finalize")

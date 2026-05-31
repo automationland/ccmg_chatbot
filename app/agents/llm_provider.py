@@ -31,10 +31,12 @@ def build_llm(settings: Settings | None = None) -> BaseChatModel:
         return _build_openai(settings)
     if provider == "ollama":
         return _build_ollama(settings)
+    if provider == "groq":
+        return _build_groq(settings)
 
     raise ValueError(
         f"Unknown llm_provider='{provider}'. "
-        "Supported values: 'gemini', 'openai', 'ollama'."
+        "Supported values: 'gemini', 'openai', 'ollama', 'groq'."
     )
 
 
@@ -80,4 +82,16 @@ def _build_ollama(settings: Settings) -> BaseChatModel:
         model=settings.llm_model,
         base_url=settings.ollama_base_url,
         temperature=settings.temperature,
+    )
+
+def _build_groq(settings: Settings) -> BaseChatModel:
+    try:
+        from langchain_groq import ChatGroq
+    except ImportError as e:
+        raise ImportError("Install langchain-groq: pip install langchain-groq") from e
+
+    return ChatGroq(
+        model=settings.llm_model,
+        api_key=settings.groq_api_key,
+        temperature=settings.temperature
     )

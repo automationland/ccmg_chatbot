@@ -14,6 +14,7 @@ from app.services.rag_service import RAGService
 from app.services.health_service import HealthService
 from app.services.law_ingest_service import LawIngestionService
 from app.services.chat_history_service import ChatHistoryService
+from app.services.memory_service import MemoryService, get_memory_service
 from app.services.qdrant_service import QdrantManager
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
@@ -52,6 +53,12 @@ def get_search_service_dependency() -> SearchService:
 def get_law_ingest_service() -> LawIngestionService:
     """New LawIngestionService per request (stateless pipeline)."""
     return LawIngestionService()
+
+
+@lru_cache()
+def get_memory_service_dependency() -> MemoryService:
+    """Singleton MemoryService (mem0)."""
+    return get_memory_service()
 
 
 @lru_cache()

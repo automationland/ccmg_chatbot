@@ -205,6 +205,8 @@ if "session_id" not in st.session_state:
     st.session_state["session_id"] = generate_objectid()
 if "chat_history" not in st.session_state:
     st.session_state["chat_history"] = []
+if "user_id" not in st.session_state:
+    st.session_state["user_id"] = ""
 
 # ==========================================
 # Custom CSS
@@ -271,6 +273,18 @@ page = st.sidebar.radio(
 st.sidebar.markdown("---")
 st.sidebar.caption("System Status: Online 🟢")
 st.sidebar.caption(f"Session ID: `{st.session_state['session_id'][:8]}...`")
+
+st.sidebar.markdown("### 👤 Học viên")
+user_name = st.sidebar.text_input(
+    "Nhập tên của bạn",
+    value=st.session_state["user_id"],
+    placeholder="VD: Nguyễn Văn A",
+    label_visibility="collapsed",
+    key="user_name_input",
+)
+if user_name != st.session_state["user_id"]:
+    st.session_state["user_id"] = user_name
+    st.rerun()
 
 SEARCH_LABELS = {
     "hybrid":     "🔀 Hybrid  (Dense + BM25 → RRF → ColBERT rerank)",
@@ -383,6 +397,7 @@ if page == "Chat Assistant":
                 payload = {
                     "query": question,
                     "session_id": st.session_state["session_id"],
+                    "user_id": st.session_state["user_id"] or None,
                 }
                 response = requests.post(f"{API_URL}/chat/", json=payload, timeout=120)
 
