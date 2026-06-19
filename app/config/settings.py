@@ -61,6 +61,11 @@ class Settings(BaseSettings):
 
     llm_model: str = "gemini-2.5-flash"
 
+    # 9Router Configuration
+    router_api_key: Optional[str] = None
+    router_url: Optional[str] = None
+    router_combo: Optional[str] = None
+
     # Qdrant Configuration
     qdrant_url: Optional[str] = None
     qdrant_api_key: Optional[str] = None
