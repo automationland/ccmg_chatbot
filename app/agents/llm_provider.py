@@ -31,10 +31,13 @@ def build_llm(settings: Settings | None = None) -> BaseChatModel:
         return _build_openai(settings)
     if provider == "ollama":
         return _build_ollama(settings)
+    if provider == "9router":
+        return _build_9router(settings)
+
 
     raise ValueError(
         f"Unknown llm_provider='{provider}'. "
-        "Supported values: 'gemini', 'openai', 'ollama'."
+        "Supported values: 'gemini', 'openai', 'ollama', '9router."
     )
 
 
@@ -80,4 +83,20 @@ def _build_ollama(settings: Settings) -> BaseChatModel:
         model=settings.llm_model,
         base_url=settings.ollama_base_url,
         temperature=settings.temperature,
+    )
+
+def _build_9router(settings: Settings) -> BaseChatModel:
+    try:
+        from langchain_openai import ChatOpenAI
+    except ImportError as e:
+        raise ImportError("Install langchain-openai: pip install langchain-openai") from e
+
+    if not settings.router_api_key:
+        raise ValueError("ROUTER_API_KEY is not set in .env")
+
+    return ChatOpenAI(
+        model=settings.router_combo,
+        base_url=settings.router_url,
+        api_key=settings.router_api_key,
+        temperature=settings.temperature
     )
