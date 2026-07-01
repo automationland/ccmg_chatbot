@@ -80,3 +80,6 @@ app/scripts
 #else
 /cv
 
+#coding agent 
+.claude
+.opencode
