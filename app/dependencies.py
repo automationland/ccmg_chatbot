@@ -15,6 +15,7 @@ from app.services.health_service import HealthService
 from app.services.law_ingest_service import LawIngestionService
 from app.services.chat_history_service import ChatHistoryService
 from app.services.qdrant_service import QdrantManager
+from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
 
@@ -58,3 +59,9 @@ def get_law_ingest_service() -> LawIngestionService:
 def get_qdrant() -> QdrantManager:
     """Singleton QdrantManager."""
     return QdrantManager()
+
+
+@lru_cache()
+def get_qdrant_qa_service() -> QdrantQAService:
+    """Singleton QdrantQAService for QA pair operations."""
+    return get_qa_service()

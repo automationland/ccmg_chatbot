@@ -4,6 +4,7 @@ from app.services.qdrant_service import QdrantManager
 from app.services.embedding_service import EmbeddingService
 from app.services.search_service import SearchService
 from app.services.chat_history_service import ChatHistoryService
+from app.services.qdrant_qa_service import QdrantQAService
 
 __all__ = [
     "RAGService",
@@ -11,6 +12,7 @@ __all__ = [
     "EmbeddingService",
     "SearchService",
     "ChatHistoryService",
+    "QdrantQAService",
 ]
 
 

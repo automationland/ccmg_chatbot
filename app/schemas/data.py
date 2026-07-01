@@ -128,3 +128,11 @@ class UploadedLawsResponse(BaseModel):
     total_chunks: int = Field(..., description="Total number of chunks across all laws")
     collection_name: str = Field(..., description="Qdrant collection name")
     laws: List[UploadedLawStat] = Field(..., description="List of uploaded laws statistics")
+
+
+class IngestQACsvResponse(BaseModel):
+    """Response model for POST /data/ingest-qa-csv."""
+    status: str = Field(..., description="Operation status")
+    filename: str = Field(..., description="Original uploaded filename")
+    collection: str = Field(..., description="Target Qdrant collection name")
+    rows_indexed: int = Field(..., description="Number of QA rows uploaded to Qdrant")
