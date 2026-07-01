@@ -58,7 +58,8 @@ htmlcov/
 
 # data/
 data/processed/
-data/raw/ 
+data/raw/
+data/qa_dataset 
 # /tests
 
 # examples/
@@ -75,3 +76,7 @@ data/eval_results/
 
 app/debug.py
 app/scripts 
+
+#else
+/cv
+
