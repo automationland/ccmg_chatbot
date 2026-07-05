@@ -341,6 +341,12 @@ curl -X POST http://localhost:8000/data/ingest-law \
   -F "law_title=Luật Kinh doanh Bất động sản 2023"
 ```
 
+### Nạp dữ liệu QA vào Vector DB (Ingest)
+
+```bash
+python scripts/ingest_qa_csvs.py
+```
+
 ## Chạy kiểm thử (Unit Tests)
 
 ```bash
