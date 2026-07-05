@@ -28,7 +28,7 @@ from app.services.embedding_service import EmbeddingService
 from app.core.logger import logger
 
 
-QUESTION_COLUMN = "Câu Hỏi"
+QUESTION_COLUMN = "Question"
 
 
 class QdrantQAService:
@@ -143,15 +143,32 @@ class QdrantQAService:
                 f"(dense={self.dense_enabled}, sparse={self.sparse_enabled}, colbert={self.colbert_enabled})"
             )
 
+    @staticmethod
+    def _detect_question_column(headers: List[str]) -> Optional[str]:
+        if QUESTION_COLUMN in headers:
+            return QUESTION_COLUMN
+        return None
+
     def index_csv(self, csv_path: str, batch_size: int = 50):
-        """Read CSV, embed Câu Hỏi, and index into Qdrant QA collection."""
+        """Read CSV, embed question column, and index into Qdrant QA collection."""
         self._ensure_collection()
 
         with open(csv_path, "r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
 
-        logger.info(f"Indexing {len(rows)} QA rows from {csv_path}")
+        if not rows:
+            logger.warning(f"No data rows found in {csv_path}")
+            return
+
+        question_col = self._detect_question_column(list(rows[0].keys()))
+        if not question_col:
+            raise ValueError(
+                f"'{QUESTION_COLUMN}' column not found in CSV. "
+                f"Got: {list(rows[0].keys())}"
+            )
+
+        logger.info(f"Indexing {len(rows)} QA rows from {csv_path} (question column: '{question_col}')")
         effective_batch_size = min(batch_size, 20) if self.colbert_enabled else batch_size
 
         for i in range(0, len(rows), effective_batch_size):
@@ -159,12 +176,12 @@ class QdrantQAService:
             questions = []
             payloads = []
             for row in batch:
-                question = row.get(QUESTION_COLUMN, "").strip()
+                question = row.get(question_col, "").strip()
                 if not question:
                     continue
                 questions.append(question)
                 payloads.append(
-                    {k: v for k, v in row.items() if k != QUESTION_COLUMN and v and str(v).strip()}
+                    {k: v for k, v in row.items() if k != question_col and v and str(v).strip()}
                 )
 
             if not questions:
@@ -191,7 +208,7 @@ class QdrantQAService:
                     PointStruct(
                         id=str(uuid.uuid4()),
                         vector=vector_payload,
-                        payload={"Câu Hỏi": questions[j], **payloads[j]},
+                        payload={question_col: questions[j], **payloads[j]},
                     )
                 )
 

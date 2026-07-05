@@ -4,7 +4,9 @@ CCMG QA RAG Benchmark — 3-agent pipeline.
 
 Usage:
     python scripts/qa_benchmark.py [--limit N] [--search-type dense|hybrid]
-                                    [--top-k 1] [--output-dir notebooks/results]
+                                  [--top-k 1] [--output-dir notebooks/results]
+                                  [--redis-url redis://localhost:6379]
+                                  [--distance-threshold 0.1] [--no-cache]
 
 Pipeline:
   1. Parser (Python)        — read CSV → QAEntry list
@@ -12,18 +14,23 @@ Pipeline:
   3. Search Agent (Vector)  — embed → Qdrant qa_test → explanation + legal_ref
   4. Combiner Agent (LLM)   — infer correct choice from explanation
   5. Benchmark              — compare output vs Đáp án đúng → accuracy
+
+Two caching layers:
+  - Redis result cache  → skips embedding+Qdrant on re-run (24h TTL)
+  - set_llm_cache()      → deduplicates LLM calls (RedisSemanticCache or InMemoryCache)
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
 import sys
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -33,10 +40,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from langchain_core.caches import InMemoryCache
+from langchain_core.caches import BaseCache, InMemoryCache
 from langchain_core.embeddings import Embeddings
 from langchain_core.globals import set_llm_cache
 from langchain_core.messages import HumanMessage, SystemMessage
+
 try:
     from langchain_redis import RedisSemanticCache
     HAS_REDISEARCH = True
@@ -44,44 +52,115 @@ except Exception:
     HAS_REDISEARCH = False
 
 from app.config.settings import get_settings
-from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.agents.llm_provider import build_llm
 from app.services.embedding_service import EmbeddingService
+from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 
 
-# ── BGE-M3 LangChain Embeddings wrapper (our model, LangChain interface) ──────
+# ═════════════════════════════════════════════════════════════════════════════
+# Config
+# ═════════════════════════════════════════════════════════════════════════════
 
-class BGE3Embeddings(Embeddings):
-    """Wraps our EmbeddingService (BGE-M3, 1024-dim) into LangChain's Embeddings interface
-    so RedisSemanticCache can use our local model instead of OpenAI."""
+@dataclass
+class Config:
+    """All benchmark knobs in one place. Defaults match project norms."""
 
-    def __init__(self):
-        self._svc = EmbeddingService()
+    # Data
+    csv_path: Path = PROJECT_ROOT / "data" / "qa_dataset" / "19_03_2026.csv"
+    limit: int | None = 10          # None = all rows
+    start: int | None = 1            # STT to start from (inclusive)
+    end: int | None = 10              # STT to end at (inclusive)
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._svc.encode(texts)
+    # Search
+    search_type: str = "dense"          # dense | hybrid
+    top_k: int = 1
 
-    def embed_query(self, text: str) -> list[float]:
-        return self._svc.encode_single(text)
+    # Caching
+    redis_url: str | None = "redis://localhost:6379"  # None = no Redis
+    distance_threshold: float = 0.1      # RedisSemanticCache threshold
+    qdrant_cache_ttl_s: int = 86400     # 24h
+
+    # Output
+    output_dir: Path = PROJECT_ROOT / "notebooks" / "results"
+    save_results: bool = True
+
+    @classmethod
+    def from_cli(cls) -> Config:
+        p = argparse.ArgumentParser(description="CCMG QA RAG Benchmark")
+        p.add_argument("--limit", type=int, default=None,
+                       help="Questions to process (default: all)")
+        p.add_argument("--start", type=int, default=None,
+                       help="Starting STT (inclusive)")
+        p.add_argument("--end", type=int, default=None,
+                       help="Ending STT (inclusive, default: last)")
+        p.add_argument("--search-type", default="dense", choices=["dense", "hybrid"])
+        p.add_argument("--top-k", type=int, default=1)
+        p.add_argument("--csv", default=str(cls.csv_path),
+                       help="Path to QA CSV")
+        p.add_argument("--output-dir", default=str(cls.output_dir))
+        p.add_argument("--save", action="store_true", default=True)
+        p.add_argument("--no-save", action="store_false", dest="save")
+        p.add_argument("--redis-url", default=cls.redis_url,
+                       help="Redis URL for caching (None to disable)")
+        p.add_argument("--no-cache", action="store_true",
+                       help="Disable all caching")
+        p.add_argument("--distance-threshold", type=float, default=cls.distance_threshold)
+
+        args = p.parse_args()
+
+        # Parse all entries, filter by STT range after
+        return cls(
+            csv_path=PROJECT_ROOT / args.csv,
+            limit=args.limit,
+            start=args.start,
+            end=args.end,
+            search_type=args.search_type,
+            top_k=args.top_k,
+            redis_url=None if args.no_cache else args.redis_url,
+            distance_threshold=args.distance_threshold,
+            output_dir=PROJECT_ROOT / args.output_dir,
+            save_results=args.save,
+        )
+
+    def banner(self) -> str:
+        lines = [
+            "=" * 60,
+            "  CCMG QA RAG Benchmark",
+            "=" * 60,
+            f"  CSV:              {self.csv_path}",
+        ]
+        if self.start or self.end:
+            lo = self.start or 1
+            hi = self.end or "last"
+            lines.append(f"  QA range:         STT {lo} → {hi}")
+        elif self.limit:
+            lines.append(f"  QA range:         first {self.limit}")
+        else:
+            lines.append(f"  QA range:         ALL")
+        lines += [
+            f"  Search:           {self.search_type}, top_k={self.top_k}",
+            f"  Redis:            {self.redis_url or 'disabled'}",
+            f"  Output:           {self.output_dir}",
+        ]
+        return "\n".join(lines)
 
 
-# ── Data models ────────────────────────────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# Models
+# ═════════════════════════════════════════════════════════════════════════════
 
 @dataclass
 class QAEntry:
-    """One parsed row from the CSV."""
     stt: int
     question: str
     choices: dict[str, str]
     correct_answer: str
     explanation: str
     legal_term: str
-    raw_row: dict[str, str]
 
 
 @dataclass
 class PipelineResult:
-    """Output of the full 3-agent pipeline for one question."""
     stt: int
     question: str
     clean_question: str
@@ -96,132 +175,168 @@ class PipelineResult:
     error: str | None = None
 
 
-# ── RedisSemanticCache (LLM-level cache via set_llm_cache) ───────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# BGE-M3 LangChain Embeddings wrapper
+# ═════════════════════════════════════════════════════════════════════════════
 
-def init_semantic_cache(redis_url: str = "redis://localhost:6379",
-                        distance_threshold: float = 0.1) -> RedisSemanticCache:
-    """Build and wire RedisSemanticCache using our BGE-M3 embeddings, then
-    install it as the global LangChain LLM cache so agent LLM calls are
-    deduplicated automatically."""
-    embeddings = BGE3Embeddings()
-    sc = RedisSemanticCache(
-        embeddings=embeddings,
-        redis_url=redis_url,
-        distance_threshold=distance_threshold,
-    )
-    set_llm_cache(sc)
-    return sc
+class BGE3Embeddings(Embeddings):
+    """Wraps our EmbeddingService into LangChain's Embeddings interface."""
+
+    def __init__(self):
+        self._svc = EmbeddingService()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._svc.encode(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._svc.encode_single(text)
 
 
-# ── Step 1: Parser ─────────────────────────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# Caching helpers
+# ═════════════════════════════════════════════════════════════════════════════
 
-def _normalize_key(s: str) -> str:
-    """Strip all whitespace and normalize unicode for fuzzy key matching."""
+class NullRedis:
+    """Stand-in when Redis is disabled — every call is a miss."""
+    def get(self, _k): return None
+    def setex(self, _k, _ttl, _v): pass
+
+
+def setup_llm_cache(cfg: Config) -> BaseCache:
+    """Install LLM cache (global set_llm_cache) and return it."""
+    if cfg.redis_url is None:
+        cache = InMemoryCache()
+        set_llm_cache(cache)
+        return cache
+
+    if HAS_REDISEARCH:
+        try:
+            cache = RedisSemanticCache(
+                embeddings=BGE3Embeddings(),
+                redis_url=cfg.redis_url,
+                distance_threshold=cfg.distance_threshold,
+            )
+            set_llm_cache(cache)
+            return cache
+        except Exception as e:
+            print(f"  [!] RedisSemanticCache failed ({e}), fallback InMemoryCache")
+
+    cache = InMemoryCache()
+    set_llm_cache(cache)
+    return cache
+
+
+def connect_redis(cfg: Config):
+    """Return a Redis-like object for Qdrant result caching."""
+    if cfg.redis_url is None:
+        return NullRedis()
+
+    import redis
+    client = redis.from_url(cfg.redis_url, decode_responses=True)
+    client.ping()
+    return client
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Step 1 — CSV Parser
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _normalize(s: str) -> str:
     import unicodedata
-    s = s.strip()
-    s = s.replace(" ", "").replace("\n", "").replace("\r", "")
-    return unicodedata.normalize("NFC", s)
+    return unicodedata.normalize("NFC", s.strip().replace(" ", "").replace("\n", "").replace("\r", ""))
 
 
-def _find_key(keys: list[str], *prefixes: str) -> str | None:
-    """Find first key whose normalized form starts with any normalized *prefixes."""
-    norm_prefixes = [_normalize_key(p) for p in prefixes]
+def _find_col(keys: list[str], *prefixes: str) -> str | None:
+    norm_prefixes = [_normalize(p) for p in prefixes]
     for k in keys:
-        if not k:
-            continue
-        norm_k = _normalize_key(k)
-        for np in norm_prefixes:
-            if norm_k.startswith(np):
-                return k
+        if k and any(_normalize(k).startswith(np) for np in norm_prefixes):
+            return k
     return None
 
 
-PARSE_OPTIONS_RE = re.compile(r"^([A-E])[\).\s]\s*(.*)", re.MULTILINE)
+_CHOICE_RE = re.compile(r"^([A-E])[\).\s]\s*(.*)", re.MULTILINE)
 
 
-def parse_choices(text: str | None) -> dict[str, str]:
-    """Extract A/B/C/D → text dict from a choices string."""
-    choices: dict[str, str] = {}
+def _parse_choices(text: str | None) -> dict[str, str]:
     if not text or not text.strip():
-        return choices
-    for m in PARSE_OPTIONS_RE.finditer(text):
-        choices[m.group(1)] = m.group(2).strip()
-    return choices
+        return {}
+    return {m.group(1): m.group(2).strip() for m in _CHOICE_RE.finditer(text)}
 
 
-def parse_csv(path: str | Path, limit: int | None = None) -> list[QAEntry]:
-    """Read CSV and return up to *limit* QAEntry objects (None = all)."""
-    entries: list[QAEntry] = []
+def parse_csv(cfg: Config) -> list[QAEntry]:
+    with open(cfg.csv_path, "r", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
 
-    with open(path, "r", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        rows = list(reader)
-
-    keys = list(rows[0].keys()) if rows else []
-
-    # Locate relevant columns by prefix matching (handles trailing spaces, diacritics)
-    col_question = _find_key(keys, "Câu Hỏi", "Câu hỏi", "CÂU HỎI")
-    col_choices = _find_key(keys, "Đáp án", "ĐÁP ÁN")
-    col_correct = _find_key(keys, "Đáp án đúng", "ĐÁP ÁN ĐÚNG", "Dap an dung")
-    col_explanation = _find_key(keys, "Chốt", "CHỐT")
-    col_term = _find_key(keys, "Thuật ngữ", "THUẬT NGỮ", "Thuat ngu")
-
-    if not col_question:
-        print("[ERROR] Cannot find 'Câu Hỏi' column. Available keys:")
-        for k in keys:
-            print(f"  [{repr(k)}]")
+    keys = list(rows[0]) if rows else []
+    q_col = _find_col(keys, "Câu Hỏi", "CÂU HỎI")
+    if not q_col:
+        print(f"[ERROR] Column 'Câu Hỏi' not found in {cfg.csv_path}")
+        print(f"  Available: {keys}")
         sys.exit(1)
 
-    for i, row in enumerate(rows):
-        if limit is not None and i >= limit:
-            break
+    a_col = _find_col(keys, "Đáp án", "ĐÁP ÁN")
+    c_col = _find_col(keys, "Đáp án đúng", "ĐÁP ÁN ĐÚNG")
+    e_col = _find_col(keys, "Chốt", "CHỐT")
+    t_col = _find_col(keys, "Thuật ngữ", "THUẬT NGỮ")
 
-        question = (row.get(col_question) or "").strip()
+    all_entries: list[QAEntry] = []
+    for i, row in enumerate(rows):
+        question = (row.get(q_col) or "").strip()
         if not question:
             continue
 
-        # Choices: try Đáp án column first, then explanation, then scan all
-        choices_raw = (row.get(col_choices) or "").strip() if col_choices else ""
-        choices = parse_choices(choices_raw)
+        choices = _parse_choices((row.get(a_col) or "").strip() if a_col else None)
+        explanation = (row.get(e_col) or "").strip() if e_col else ""
 
-        explanation = (row.get(col_explanation) or "").strip() if col_explanation else ""
         if not choices and explanation:
-            choices = parse_choices(explanation)
-
+            choices = _parse_choices(explanation)
         if not choices:
+            skip = {q_col, c_col, e_col, t_col}
             for k in keys:
-                if k in (col_question, col_correct, col_explanation, col_term):
+                if k in skip:
                     continue
-                choices = parse_choices(str(row.get(k, "")))
+                choices = _parse_choices(str(row.get(k, "")))
                 if choices:
                     break
 
-        correct_answer = (row.get(col_correct) or "").strip().upper() if col_correct else ""
-        legal_term = (row.get(col_term) or "").strip() if col_term else ""
+        correct = (row.get(c_col) or "").strip().upper() if c_col else ""
+        legal_term = (row.get(t_col) or "").strip() if t_col else ""
 
-        entries.append(QAEntry(
+        all_entries.append(QAEntry(
             stt=int(row.get("STT", i + 1)),
             question=question,
             choices=choices,
-            correct_answer=correct_answer,
+            correct_answer=correct,
             explanation=explanation,
             legal_term=legal_term,
-            raw_row=dict(row),
         ))
 
-    return entries
+    # Filter by STT range
+    filtered = all_entries
+    if cfg.start is not None:
+        filtered = [e for e in filtered if e.stt >= cfg.start]
+    if cfg.end is not None:
+        filtered = [e for e in filtered if e.stt <= cfg.end]
+
+    # Then limit
+    if cfg.limit is not None:
+        filtered = filtered[:cfg.limit]
+
+    return filtered
 
 
-# ── Agent prompts ──────────────────────────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# Step 2–4 — Agents
+# ═════════════════════════════════════════════════════════════════════════════
 
-EXTRACTER_SYSTEM_PROMPT = (
+EXTRACTER_PROMPT = (
     "You are a data extractor for Vietnamese legal exam questions. "
     "Given a question and its answer choices, extract and return ONLY the cleaned question text. "
     "Remove any stray formatting, extra whitespace, or artifacts. "
     "Do NOT include the choices or any extra text. Return just the question."
 )
 
-COMBINER_SYSTEM_PROMPT = (
+COMBINER_PROMPT = (
     "Bạn là trợ lý ôn thi CCMG (Chứng chỉ Hành nghề Môi giới Bất động sản).\n"
     "Given a question, answer choices, and a legal explanation, "
     "determine which choice is correct based SOLELY on the legal explanation provided.\n"
@@ -230,132 +345,69 @@ COMBINER_SYSTEM_PROMPT = (
 )
 
 
-# ── Step 2: Extracter Agent (LLM) ──────────────────────────────────────────────
+def _search_cache_key(question: str) -> str:
+    return "qa_benchmark:search:" + hashlib.md5(question.encode()).hexdigest()
 
-def agent_extracter(llm, question: str) -> str:
-    """Clean and standardize the question text using LLM."""
-    response = llm.invoke([
-        SystemMessage(content=EXTRACTER_SYSTEM_PROMPT),
-        HumanMessage(content=f"Question: {question}"),
-    ])
-    return response.content.strip()
-
-
-# ── Step 3: Search Agent (Vector, no LLM) ──────────────────────────────────────
 
 def _find_explanation_in_payload(payload: dict) -> str:
-    """Return the 'Chốt giải thích' value from a Qdrant payload (key has trailing space)."""
     for k in payload:
         if k and k.replace(" ", "").startswith("Chốt"):
             return str(payload.get(k, ""))
     return ""
 
 
-_search_cache_hits = 0
-_search_cache_misses = 0
+def run_pipeline(entries: list[QAEntry], cache_redis, llm, qa_service: QdrantQAService,
+                 cfg: Config) -> list[PipelineResult]:
+    """Run the full 3-agent pipeline over all entries."""
 
-
-def _search_cache_key(question: str) -> str:
-    import hashlib
-    return "qa_benchmark:search:" + hashlib.md5(question.encode()).hexdigest()
-
-
-def agent_search(qa_service: QdrantQAService, clean_question: str,
-                 search_type: str = "dense", top_k: int = 1,
-                 redis_client=None) -> dict | None:
-    """Embed question → Qdrant → return {explanation, legal_ref, score}.
-
-    Caches the Qdrant result in Redis so re-runs skip the 4s embedding.
-    """
-    global _search_cache_hits, _search_cache_misses
-
-    # Check Redis for cached Qdrant result
-    if redis_client is not None:
-        key = _search_cache_key(clean_question)
-        cached = redis_client.get(key)
-        if cached is not None:
-            _search_cache_hits += 1
-            return json.loads(cached)
-    _search_cache_misses += 1
-
-    results = qa_service.search(
-        query=clean_question,
-        top_k=top_k,
-        search_type=search_type,
-        score_threshold=0.0,  # bypasses Qdrant filter bug with float MatchValue
-    )
-    if not results:
-        return None
-
-    best = results[0]
-    payload = best.get("payload", {})
-
-    result = {
-        "explanation": _find_explanation_in_payload(payload),
-        "legal_ref": str(payload.get("Thuật ngữ", "") or ""),
-        "score": best.get("score", 0.0),
-    }
-
-    # Save to cache after successful Qdrant lookup
-    if redis_client is not None:
-        key = _search_cache_key(clean_question)
-        redis_client.setex(key, 86400, json.dumps(result))  # TTL 24h
-
-    return result
-
-
-# ── Step 4: Combiner Agent (LLM) ───────────────────────────────────────────────
-
-def agent_combiner(llm, question: str, choices: dict[str, str],
-                   explanation: str, legal_ref: str = "") -> str:
-    """Infer the correct answer letter from the legal explanation."""
-    choices_text = "\n".join(f"{letter}. {text}" for letter, text in sorted(choices.items()))
-
-    user_prompt = f"Question: {question}\n\nChoices:\n{choices_text}\n\nLegal explanation: {explanation}"
-    if legal_ref:
-        user_prompt += f"\nLegal reference: {legal_ref}"
-    user_prompt += "\n\nCorrect choice letter:"
-
-    response = llm.invoke([
-        SystemMessage(content=COMBINER_SYSTEM_PROMPT),
-        HumanMessage(content=user_prompt),
-    ])
-
-    output = response.content.strip().upper()
-    for letter in ("A", "B", "C", "D"):
-        if letter in output:
-            return letter
-    # Fallback: first uppercase letter found
-    fallback = re.search(r"[A-D]", output)
-    return fallback.group(0) if fallback else "?"
-
-
-# ── Step 5: Pipeline Runner ────────────────────────────────────────────────────
-
-def run_pipeline(entries: list[QAEntry], llm, qa_service: QdrantQAService,
-                 search_type: str = "dense", top_k: int = 1,
-                 redis_client=None) -> list[PipelineResult]:
-    """Run the full 3-agent pipeline over all entries and collect results."""
+    cache_hits = 0
+    cache_misses = 0
     results: list[PipelineResult] = []
     total = len(entries)
 
     for idx, entry in enumerate(entries):
         t_start = time.perf_counter()
-        error: str | None = None
+        error = None
         pipeline_output = ""
-        qdrant_score: float | None = None
+        qdrant_score = None
         clean_question = entry.question
         lat_e = lat_s = lat_c = 0.0
 
         try:
-            # Agent 1: Extracter
+            # Agent 1 — Extracter (LLM)
             t0 = time.perf_counter()
-            clean_question = agent_extracter(llm, entry.question)
+            resp = llm.invoke([
+                SystemMessage(content=EXTRACTER_PROMPT),
+                HumanMessage(content=f"Question: {entry.question}"),
+            ])
+            clean_question = resp.content.strip()
             lat_e = (time.perf_counter() - t0) * 1000
 
-            # Agent 2: Search
+            # Agent 2 — Search (Vector)
             t0 = time.perf_counter()
-            search_result = agent_search(qa_service, clean_question, search_type, top_k, redis_client)
+            cache_key = _search_cache_key(clean_question)
+            cached = cache_redis.get(cache_key)
+            if cached is not None:
+                cache_hits += 1
+                search_result = json.loads(cached)
+            else:
+                cache_misses += 1
+                qdrant_results = qa_service.search(
+                    query=clean_question,
+                    top_k=cfg.top_k,
+                    search_type=cfg.search_type,
+                    score_threshold=0.0,
+                )
+                if qdrant_results:
+                    payload = qdrant_results[0].get("payload", {})
+                    search_result = {
+                        "explanation": _find_explanation_in_payload(payload),
+                        "legal_ref": str(payload.get("Thuật ngữ", "") or ""),
+                        "score": qdrant_results[0].get("score", 0.0),
+                    }
+                    cache_redis.setex(cache_key, cfg.qdrant_cache_ttl_s, json.dumps(search_result))
+                else:
+                    search_result = None
             lat_s = (time.perf_counter() - t0) * 1000
 
             if search_result is None:
@@ -364,15 +416,31 @@ def run_pipeline(entries: list[QAEntry], llm, qa_service: QdrantQAService,
             else:
                 qdrant_score = search_result["score"]
 
-                # Agent 3: Combiner
+                # Agent 3 — Combiner (LLM)
                 t0 = time.perf_counter()
-                pipeline_output = agent_combiner(
-                    llm=llm,
-                    question=clean_question,
-                    choices=entry.choices,
-                    explanation=search_result["explanation"],
-                    legal_ref=search_result.get("legal_ref", ""),
+                choices_text = "\n".join(f"{l}. {t}" for l, t in sorted(entry.choices.items()))
+                prompt = (
+                    f"Question: {clean_question}\n\n"
+                    f"Choices:\n{choices_text}\n\n"
+                    f"Legal explanation: {search_result['explanation']}"
                 )
+                if search_result.get("legal_ref"):
+                    prompt += f"\nLegal reference: {search_result['legal_ref']}"
+                prompt += "\n\nCorrect choice letter:"
+
+                resp = llm.invoke([
+                    SystemMessage(content=COMBINER_PROMPT),
+                    HumanMessage(content=prompt),
+                ])
+
+                output = resp.content.strip().upper()
+                for letter in ("A", "B", "C", "D"):
+                    if letter in output:
+                        pipeline_output = letter
+                        break
+                else:
+                    m = re.search(r"[A-D]", output)
+                    pipeline_output = m.group(0) if m else "?"
                 lat_c = (time.perf_counter() - t0) * 1000
 
         except Exception as e:
@@ -398,74 +466,67 @@ def run_pipeline(entries: list[QAEntry], llm, qa_service: QdrantQAService,
         ))
 
         icon = "✓" if match else "✗"
-        score_str = f"{qdrant_score:.3f}" if qdrant_score is not None else "N/A"
-        print(f"  [{idx + 1:>3}/{total}] STT {entry.stt:>4} | {icon} "
-              f"LLM={pipeline_output} | GT={entry.correct_answer} | "
-              f"Score={score_str} | {total_lat:>7.0f}ms"
-              + (f" | ERR: {error[:60]}" if error else ""))
+        score_s = f"{qdrant_score:.3f}" if qdrant_score is not None else "N/A"
+        print(f"  [{idx + 1:>3}/{total}] STT {entry.stt:>4} | {icon}  "
+              f"LLM={pipeline_output}  GT={entry.correct_answer}  "
+              f"Score={score_s}  {total_lat:>7.0f}ms"
+              + (f"  ERR: {error[:60]}" if error else ""))
 
-    return results
+    return results, cache_hits, cache_misses
 
 
-# ── Summary ─────────────────────────────────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# Reporting
+# ═════════════════════════════════════════════════════════════════════════════
 
-def print_summary(results: list[PipelineResult], output_path: str | None):
-    """Print a formatted benchmark summary to stdout."""
+def print_summary(results: list[PipelineResult], cache_hits: int, cache_misses: int,
+                  out_path: str | None):
     total = len(results)
     matches = sum(1 for r in results if r.match)
     errors = sum(1 for r in results if r.error)
     accuracy = matches / total * 100 if total > 0 else 0.0
 
-    avg_e = sum(r.latency_extracter_ms for r in results) / total if total else 0.0
-    avg_s = sum(r.latency_search_ms for r in results) / total if total else 0.0
-    avg_c = sum(r.latency_combiner_ms for r in results) / total if total else 0.0
-    avg_t = sum(r.total_latency_ms for r in results) / total if total else 0.0
+    avg = lambda key: sum(getattr(r, key) for r in results) / total if total else 0.0
     avg_score = sum(r.qdrant_score or 0.0 for r in results if r.qdrant_score is not None)
-    avg_score /= sum(1 for r in results if r.qdrant_score is not None) or 1
+    avg_score /= max(sum(1 for r in results if r.qdrant_score is not None), 1)
+
+    cache_total = cache_hits + cache_misses
+    cache_pct = cache_hits / cache_total * 100 if cache_total else 0.0
 
     print()
     print("=" * 60)
     print("  BENCHMARK SUMMARY")
     print("=" * 60)
-    print(f"  Total questions:    {total}")
-    print(f"  Correct matches:    {matches}")
-    print(f"  Accuracy:           {accuracy:.2f}%")
-    print(f"  Errors:             {errors}")
-    print(f"  Avg Qdrant score:   {avg_score:.4f}")
+    print(f"  Total:           {total}")
+    print(f"  Correct:         {matches}")
+    print(f"  Accuracy:        {accuracy:.2f}%")
+    print(f"  Errors:          {errors}")
+    print(f"  Avg score:       {avg_score:.4f}")
+    print(f"  Cache hit:       {cache_pct:.0f}% ({cache_hits}/{cache_total})" if cache_total else "")
     print()
     print("  Latency (avg):")
-    print(f"    Extracter:        {avg_e:>8.1f} ms")
-    print(f"    Search:           {avg_s:>8.1f} ms")
-    print(f"    Combiner:         {avg_c:>8.1f} ms")
-    print(f"    Total:            {avg_t:>8.1f} ms")
-    if _search_cache_hits or _search_cache_misses:
-        total = _search_cache_hits + _search_cache_misses
-        hit_pct = _search_cache_hits / total * 100 if total else 0.0
-        print(f"  Qdrant cache hit:  {hit_pct:.0f}% ({_search_cache_hits}/{total})")
+    print(f"    Extracter:     {avg('latency_extracter_ms'):>8.1f} ms")
+    print(f"    Search:        {avg('latency_search_ms'):>8.1f} ms")
+    print(f"    Combiner:      {avg('latency_combiner_ms'):>8.1f} ms")
+    print(f"    Total:         {avg('total_latency_ms'):>8.1f} ms")
     print("=" * 60)
 
-    if output_path:
-        print(f"\n  Results saved to:   {output_path}")
+    if out_path:
+        print(f"\n  Results → {out_path}")
 
-    # Show top failure cases
     failures = [r for r in results if not r.match and not r.error]
     if failures:
-        print(f"\n  --- Failure cases (first {min(5, len(failures))}) ---")
+        print(f"\n  --- Top failures ({min(5, len(failures))}/{len(failures)}) ---")
         for r in failures[:5]:
-            print(f"  STT {r.stt}: GT={r.correct_answer} → LLM={r.pipeline_output} | "
+            print(f"  STT {r.stt}: GT={r.correct_answer} → LLM={r.pipeline_output}  "
                   f"Score={r.qdrant_score:.3f}")
             print(f"    Q: {r.question[:100]}...")
-            print()
 
 
-# ── Save results ───────────────────────────────────────────────────────────────
-
-def save_results(results: list[PipelineResult], output_dir: str | Path) -> str:
-    """Write results to a timestamped CSV and return the file path."""
-    output_dir = Path(output_dir)
+def save_results(results: list[PipelineResult], output_dir: Path) -> str:
     output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_path = output_dir / f"qa_benchmark_{timestamp}.csv"
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = output_dir / f"qa_benchmark_{ts}.csv"
 
     fieldnames = [
         "stt", "correct_answer", "pipeline_output", "match",
@@ -473,117 +534,63 @@ def save_results(results: list[PipelineResult], output_dir: str | Path) -> str:
         "latency_combiner_ms", "total_latency_ms", "error",
         "question", "clean_question",
     ]
-
-    with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
         for r in results:
-            writer.writerow(asdict(r))
+            w.writerow(asdict(r))
+    return str(path)
 
-    return str(out_path)
 
-
-# ── Main ───────────────────────────────────────────────────────────────────────
+# ═════════════════════════════════════════════════════════════════════════════
+# Main
+# ═════════════════════════════════════════════════════════════════════════════
 
 def main():
-    parser = argparse.ArgumentParser(description="CCMG QA RAG Benchmark")
-    parser.add_argument("--limit", type=int, default=None,
-                        help="Number of questions to process (default: all 296)")
-    parser.add_argument("--search-type", default="dense", choices=["dense", "hybrid"],
-                        help="Qdrant search mode (default: dense)")
-    parser.add_argument("--top-k", type=int, default=1,
-                        help="Qdrant top-K results (default: 1)")
-    parser.add_argument("--csv", default="data/qa_dataset/19_03_2026.csv",
-                        help="Path to QA CSV (relative to project root)")
-    parser.add_argument("--output-dir", default="notebooks/results",
-                        help="Directory for results CSV")
-    parser.add_argument("--save", action="store_true", default=True,
-                        help="Save results CSV (default: True)")
-    parser.add_argument("--no-save", action="store_false", dest="save")
-    parser.add_argument("--redis-url", default="redis://localhost:6379",
-                        help="Redis URL for semantic cache")
-    parser.add_argument("--no-cache", action="store_true",
-                        help="Disable both RedisSemanticCache and Redis result cache")
-    parser.add_argument("--distance-threshold", type=float, default=0.1,
-                        help="RedisSemanticCache distance threshold (default: 0.1)")
-    args = parser.parse_args()
+    cfg = Config.from_cli()
+    print(cfg.banner())
 
-    # ── Resolve paths ──────────────────────────────────────────────────────
-    csv_path = PROJECT_ROOT / args.csv
-    if not csv_path.exists():
-        print(f"[ERROR] CSV not found: {csv_path}")
-        sys.exit(1)
-
-    print("=" * 60)
-    print("  CCMG QA RAG Benchmark")
-    print("=" * 60)
-    print(f"  CSV:          {csv_path}")
-    print(f"  Search type:  {args.search_type}")
-    print(f"  Top-K:        {args.top_k}")
-    print(f"  Limit:        {args.limit if args.limit else 'ALL'}")
-    print()
-
-    # ── Init services ──────────────────────────────────────────────────────
+    # Init services
     settings = get_settings()
-    print(f"  LLM provider: {settings.llm_provider}")
-    print(f"  LLM model:    {settings.llm_model}")
-
+    print(f"  LLM:            {settings.llm_provider}/{settings.llm_model}")
     llm = build_llm(settings)
     qa_service = get_qa_service()
-    print(f"  Qdrant col:   {qa_service.collection_name}")
     print()
 
-    # ── Step 1: Parse CSV ──────────────────────────────────────────────────
-    print("[1/5] Parsing CSV...")
-    entries = parse_csv(csv_path, limit=args.limit)
-    print(f"       Parsed {len(entries)} entries")
+    # Parse CSV
+    print("[1] Parsing CSV...")
+    entries = parse_csv(cfg)
+    print(f"    {len(entries)} entries loaded")
 
-    # Show first entry stats
     e0 = entries[0]
-    print(f"       Sample: STT {e0.stt}, choices={len(e0.choices)}, "
+    print(f"    Sample: STT {e0.stt}, choices={len(e0.choices)}, "
           f"explanation={len(e0.explanation)} chars")
-    if e0.choices:
-        print(f"       Choices: {list(e0.choices.keys())}")
-
-    # ── LLM cache + Redis result cache ─────────────────────────────────────
-    redis_client = None
-    if not args.no_cache:
-        import redis as rmod
-
-        # Basic Redis client for Qdrant result caching (only needs GET/SETEX)
-        redis_client = rmod.from_url(args.redis_url, decode_responses=True)
-        redis_client.ping()
-        print(f"  Redis:        {args.redis_url} (basic result cache)")
-
-        # Try RedisSemanticCache (needs RediSearch module), fallback to InMemoryCache
-        if HAS_REDISEARCH:
-            try:
-                init_semantic_cache(redis_url=args.redis_url,
-                                    distance_threshold=args.distance_threshold)
-                print(f"  LLM cache:    RedisSemanticCache (threshold={args.distance_threshold})")
-            except Exception as e:
-                print(f"  LLM cache:    RedisSemanticCache init failed ({e}), using InMemoryCache")
-                set_llm_cache(InMemoryCache())
-        else:
-            print("  LLM cache:    InMemoryCache (install redis-stack-server for RedisSemanticCache)")
-            set_llm_cache(InMemoryCache())
     print()
 
-    # ── Steps 2-4: Run pipeline ────────────────────────────────────────────
-    print(f"[2-4/5] Running 3-agent pipeline ({len(entries)} questions)...")
-    results = run_pipeline(entries, llm, qa_service,
-                           search_type=args.search_type,
-                           top_k=args.top_k,
-                           redis_client=redis_client)
+    # Init caches
+    print("[Cache]")
+    llm_cache = setup_llm_cache(cfg)
+    cache_name = type(llm_cache).__name__
+    print(f"    LLM cache:      {cache_name}")
+
+    cache_redis = connect_redis(cfg)
+    from redis import Redis as _Redis
+    qcache_name = "Redis (result)" if isinstance(cache_redis, _Redis) else "InMemory"
+    print(f"    Qdrant cache:   {qcache_name}")
     print()
 
-    # ── Step 5: Save results ───────────────────────────────────────────────
+    # Run pipeline
+    print(f"[2] Running pipeline ({len(entries)} questions)…")
+    results, cache_hits, cache_misses = run_pipeline(entries, cache_redis, llm, qa_service, cfg)
+    print()
+
+    # Save
     out_path = None
-    if args.save:
-        out_path = save_results(results, args.output_dir)
+    if cfg.save_results:
+        out_path = save_results(results, cfg.output_dir)
 
-    # ── Print summary ──────────────────────────────────────────────────────
-    print_summary(results, out_path)
+    # Summary
+    print_summary(results, cache_hits, cache_misses, out_path)
 
 
 if __name__ == "__main__":
