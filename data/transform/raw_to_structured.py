@@ -26,11 +26,11 @@ OUTPUT_DIR = os.path.join(PROJECT_DIR, "qa_dataset", "standardized")
 COLUMN_MAPPING_VI_TO_EN = {
     "STT": "ID",
     "Câu Hỏi": "Question",
-    "Đáp án": "Answer",
+    "Đáp án": "Options",
     "Đáp án đúng": "Correct Answer",
     "Chuyên đề": "Topic",
-    "Chốt đáp án ": "Final Answer",
-    "Chốt đáp án": "Final Answer",
+    "Chốt đáp án ": "Explanation",
+    "Chốt đáp án": "Explanation",
     "Thuật ngữ": "Term",                  # suffix _1, _2 added by translate_header
     "Nội dung thuật ngữ": "Term Content",  # suffix _1, _2 added by translate_header
     "Bảng tham chiếu": "Reference",
@@ -41,10 +41,10 @@ COLUMN_MAPPING_VI_TO_EN = {
 OUTPUT_COLUMNS = [
     ("ID", "ID", None),
     ("Question", "Question", None),
-    ("Answer", "Answer", None),
+    ("Options", "Options", None),
     ("Correct Answer", "Correct Answer", None),
     ("Topic", "Topic", None),
-    ("Final Answer", "Final Answer", None),
+    ("Explanation", "Explanation", None),
     ("Term", "Term", None),
     ("Term Content", "Term Content", None),
     ("Reference", "Reference", None),
@@ -184,6 +184,20 @@ def process_file(filepath: str):
         if stt_idx is not None and stt_idx < len(row):
             stt = row[stt_idx].strip()
             new_row[0] = f"{prefix}_{stt}"
+
+        # Enrich Correct Answer: replace bare letter (e.g. "C") with
+        # the full option text (e.g. "C. Tối thiểu 20%.")
+        options_idx = next((i for i, plan in enumerate(column_plans) if plan[0] == "Options"), None)
+        correct_idx = next((i for i, plan in enumerate(column_plans) if plan[0] == "Correct Answer"), None)
+        if options_idx is not None and correct_idx is not None:
+            opts = new_row[options_idx]
+            ans = new_row[correct_idx]
+            if opts and ans:
+                for opt in opts.split(" | "):
+                    opt = opt.strip()
+                    if re.match(r'^' + re.escape(ans) + r'[\.\)]', opt):
+                        new_row[correct_idx] = opt
+                        break
 
         output_rows.append(new_row)
 

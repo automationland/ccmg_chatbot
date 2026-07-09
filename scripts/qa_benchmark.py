@@ -54,6 +54,7 @@ except Exception:
 from app.config.settings import get_settings
 from app.agents.llm_provider import build_llm
 from app.services.embedding_service import EmbeddingService
+from app.schemas.qa import QAQueryV2
 from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 
 
@@ -392,18 +393,16 @@ def run_pipeline(entries: list[QAEntry], cache_redis, llm, qa_service: QdrantQAS
                 search_result = json.loads(cached)
             else:
                 cache_misses += 1
-                qdrant_results = qa_service.search(
-                    query=clean_question,
+                qdrant_results = qa_service.search(QAQueryV2(
+                    question=clean_question,
+                    options={},
                     top_k=cfg.top_k,
-                    search_type=cfg.search_type,
-                    score_threshold=0.0,
-                )
+                ))
                 if qdrant_results:
-                    payload = qdrant_results[0].get("payload", {})
                     search_result = {
-                        "explanation": _find_explanation_in_payload(payload),
-                        "legal_ref": str(payload.get("Thuật ngữ", "") or ""),
-                        "score": qdrant_results[0].get("score", 0.0),
+                        "explanation": _find_explanation_in_payload(qdrant_results[0].payload),
+                        "legal_ref": str(qdrant_results[0].payload.get("Thuật ngữ", "") or ""),
+                        "score": qdrant_results[0].score,
                     }
                     cache_redis.setex(cache_key, cfg.qdrant_cache_ttl_s, json.dumps(search_result))
                 else:

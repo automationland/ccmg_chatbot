@@ -1,53 +1,45 @@
-
-"""Pydantic schemas for QA Collection (question-answer pairs) and QA search results."""
-from typing import List, Literal, Optional
+"""Pydantic models for QA ingestion and retrieval."""
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
-class QAMetadata(BaseModel):
-    """Metadata attached to a QA record — all fields are optional except law_id."""
+class QAData(BaseModel):
+    """Represents a single row from the standardized CSV."""
 
-    law_id: str = Field(..., description="Internal law identifier (e.g. LKDBDS2023)")
-    article_no: Optional[str] = Field(None, description="Article number (e.g. '61')")
-    clause_no: Optional[str] = Field(None, description="Clause number (e.g. '1')")
-    effective_date: Optional[str] = Field(None, description="Effective date (YYYY-MM-DD)")
-    expiry_date: Optional[str] = Field(None, description="Expiry date (YYYY-MM-DD), null if still valid")
-    tags: Optional[List[str]] = Field(None, description="Keywords / legal terms related to this QA")
-    created_at: Optional[str] = Field(None, description="Creation timestamp (ISO 8601)")
-    updated_at: Optional[str] = Field(None, description="Last update timestamp (ISO 8601)")
-    created_by: Optional[str] = Field(None, description="Admin username who created this record")
-    term_label: Optional[str] = Field(None, description="Term label from MCQ data (Thuật ngữ column)")
-    correct_letter: Optional[str] = Field(None, description="Correct answer letter for MCQ (A/B/C/D or ĐÚNG/SAI)")
-
-
-class QARecord(BaseModel):
-    """A single QA pair stored in MongoDB's qa_collection, ready to be served by the lookup layer."""
-
-    id: Optional[str] = Field(None, alias="_id", description="MongoDB ObjectId as string")
-    question: str = Field(..., description="User question or MCQ question text")
-    answer: str = Field(..., description="Curated answer or legal explanation")
-    metadata: QAMetadata = Field(..., description="Legal metadata for this QA record")
-    review_status: Literal["pending", "approved", "rejected"] = Field(
-        "pending",
-        description="Admin review state: pending (awaiting review) | approved (live) | rejected (invalid)",
-    )
-    synced_to_qdrant: bool = Field(
-        False,
-        description="True when the question vector has been upserted into Qdrant ccmg_qa collection",
-    )
-    qdrant_id: Optional[str] = Field(
-        None,
-        description="Qdrant point ID — equals MongoDB _id string for idempotent upserts",
-    )
+    id: str = Field("", alias="ID")
+    question: str = Field(..., alias="Question")
+    options: str = Field("", alias="Options")
+    correct_answer: str = Field("", alias="Correct Answer")
+    topic: str = Field("", alias="Topic")
+    explanation: str = Field("", alias="Explanation")
+    term: str = Field("", alias="Term")
+    term_content: str = Field("", alias="Term Content")
+    reference: str = Field("", alias="Reference")
 
     model_config = {"populate_by_name": True}
 
 
-class QASearchResult(BaseModel):
-    """A single hit returned by a dense vector search on the ccmg_qa Qdrant collection."""
+class QADataGroup(BaseModel):
+    """A collection of QA rows — the data model passed to the ingest pipeline."""
 
-    qa_id: str = Field(..., description="MongoDB ObjectId of the matched QA record")
-    question: str = Field(..., description="Matched question text")
-    answer: str = Field(..., description="Curated answer for this match")
-    score: float = Field(..., description="Dense similarity score from Qdrant (0.0 – 1.0)")
-    metadata: Optional[QAMetadata] = Field(None, description="Legal metadata attached to the QA record")
+    rows: List[QAData] = Field(..., description="List of QA rows to index")
+
+
+class QAQueryV2(BaseModel):
+    """User input for QA retrieval V2."""
+
+    question: str = Field(..., description="User's question text")
+    options: Dict[str, str] = Field(..., description="Dict mapping letter → option text, e.g. {\"A\": \"Tối thiểu 10%.\", ...}")
+    top_k: Optional[int] = Field(None, description="Number of results to return")
+
+
+class QASearchResult(BaseModel):
+    """A single QA search result returned by Qdrant."""
+
+    id: str = Field(..., description="Qdrant point ID")
+    score: float = Field(..., description="Dense similarity score from Qdrant")
+    payload: Dict[str, Any] = Field(..., description="Full QA row payload stored in Qdrant")
+    correct_answer: str = Field("", description="Best‑matching option text")
+    correct_letter: str = Field("", description="Letter of the best‑matching option")
+    explanation: str = Field("", description="Explanation text from payload")
+    choices: List[Dict[str, Any]] = Field([], description="Each parsed option with its similarity score")

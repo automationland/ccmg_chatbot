@@ -221,6 +221,20 @@ async def ingest_qa_csv(
             _remove_temp_file(tmp_path)
 
 
+@router.delete("/reset-qa-collection")
+async def reset_qa_collection(
+    svc: QdrantQAService = Depends(get_qdrant_qa_service),
+):
+    """Drop and recreate the QA collection."""
+    try:
+        svc.client.delete_collection(collection_name=svc.collection_name)
+        svc._ensure_collection()
+        return {"status": "success", "collection": svc.collection_name}
+    except Exception as e:
+        logger.error(f"Error resetting QA collection: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/uploaded-laws", response_model=UploadedLawsResponse)
 async def get_uploaded_laws(
     qdrant: QdrantManager = Depends(get_qdrant),

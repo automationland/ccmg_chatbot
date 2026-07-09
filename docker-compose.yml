@@ -22,3 +22,14 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+  
+  9router:
+    image: decolua/9router:latest
+    container_name: 9router
+    ports:
+      - "20128:20128"
+    depends_on:
+      - backend
+    volumes:
+      - C:\Users\quan\AppData\Roaming\Cursor\User\globalStorage\state.vscdb:/home/node/.config/Cursor/User/globalStorage/state.vscdb:ro
+    restart: unless-stopped

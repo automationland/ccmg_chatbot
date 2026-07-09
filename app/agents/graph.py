@@ -93,12 +93,12 @@ WEB_MAX_BLOCK_CHARS = 320
 MAX_CONTEXT_DOCS_BY_TYPE = {
     "lookup": 4,
     "concept": 4,
-    "mcq": 5,
+    "qa": 5,
 }
 MAX_DOC_CHARS_BY_TYPE = {
     "lookup": 900,
     "concept": 750,
-    "mcq": 1100,
+    "qa": 1100,
 }
 MAX_WEB_CONTEXT_CHARS = 1200
 PROMPT_TRACE_FILE = Path("logs/prompt_traces.json")
@@ -278,6 +278,11 @@ _LEGAL_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
+_QA_OPTION_PATTERN = re.compile(
+    r'\b([A-D])[\.\)]\s+(?:\S)',  # A. or A) followed by non-space
+    re.IGNORECASE,
+)
+
 _FOLLOWUP_REF_PATTERNS = re.compile(
     r"\b("
     r"nó|đó|này|kia|ấy|như vậy|vậy|trên|dưới|tiếp theo|còn lại|thế còn|"
@@ -293,7 +298,7 @@ _FOLLOWUP_REF_PATTERNS = re.compile(
 class CCMGState(TypedDict):
     messages: Annotated[list, add_messages]
     query: str
-    query_type: str                # "greeting" | "mcq" | "lookup" | "concept" | "general_chat"
+    query_type: str                # "greeting" | "qa" | "lookup" | "concept" | "general_chat"
     search_params: dict
     retrieved_docs: list[dict]
     generation: str
@@ -385,7 +390,7 @@ def _retrieval_filters_from_query(query: str) -> dict[str, Any]:
 
 def _format_mcq_collection_content(raw_content: str, metadata: dict[str, Any], query_type: str) -> str:
     """Format ccmg_mcq payload differently for MCQ vs concept retrieval."""
-    if query_type not in {"mcq", "concept"}:
+    if query_type not in {"qa", "concept"}:
         return raw_content
 
     question = str(metadata.get("question") or "").strip()
@@ -564,7 +569,7 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     text = re.sub(r"---\s*([^\n\r])", r"---\n\n\1", text)
 
     # MCQ: force section breaks (model often glues Giải thích / Tại sao... into citation block)
-    if query_type == "mcq":
+    if query_type == "qa":
         text = re.sub(
             r"(\[[A-D]\])\s*(\*\*Căn cứ pháp lý:\*\*|Căn cứ pháp lý:)",
             r"\1\n\n\2",
@@ -661,7 +666,7 @@ def _answer_token_limit(query_type: str) -> int:
         return 320
     if query_type == "concept":
         return 420
-    if query_type == "mcq":
+    if query_type == "qa":
         return 650
     return 320
 
@@ -704,7 +709,7 @@ def _should_use_web_search(state: CCMGState) -> bool:
     query_type = state.get("query_type", "")
     query = (state.get("query") or "").lower()
 
-    if query_type == "mcq":
+    if query_type == "qa":
         return True
     if query_type != "concept":
         return False
@@ -826,18 +831,23 @@ def _build_classify_query(llm: BaseChatModel):
             logger.info(f"[classify:regex] type=greeting | query='{query_stripped}'")
             return {"query_type": "greeting", "search_params": {}}
 
-        # ── Tầng 1: Regex — mcq ──────────────────────────────────────────
-        # Match patterns: "Câu N", "A. / B. / ..." (with or without space), "định nghĩa ... A..."
-        mcq_pattern = (
-            r'(?:^|[^a-zA-Zàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹđ])'
-            r'[A-D][.\)]\s*(?:\S)'   # A. hoặc A) followed by non-space then space-start
-            r'|(?:[A-D][.\)]\s)'       # A. anywhere with space after dot
-            r'|(?:định\s*nghĩa|khái\s*niệm)'  # definition question → mcq
-            r'|(?:[Cc]âu)\s*\d+'
-        )
-        if re.search(mcq_pattern, query):
-            logger.info(f"[classify:regex] type=mcq | query='{query[:80]}'")
-            return {"query_type": "mcq", "search_params": {}}
+        # ── Tầng 1: Regex — qa (trắc nghiệm từ bộ đề CCMG) ───────────────────
+        # Detect format như CSV QA: câu hỏi luật + options A. ... B. ... C. ... D. ...
+        # User chat: "Luật KDBDS 2023 ...? A. Tối thiểu 20%. B. ... C. ... D. ..."
+        qa_matches = _QA_OPTION_PATTERN.findall(query_stripped)
+        qa_option_count = len(set(qa_matches))
+        qa_has_options = qa_option_count >= 3
+        qa_has_law_context = bool(_LEGAL_KEYWORDS.search(query_stripped))
+        qa_has_exam_keyword = bool(re.search(
+            r'(?:trắc\s*nghiệm|câu\s+hỏi|đề\s+thi|sát\s+hạch|ccmg)',
+            query_stripped, re.IGNORECASE,
+        ))
+        if qa_has_options and (qa_has_law_context or qa_has_exam_keyword):
+            logger.info(
+                f"[classify:regex] type=qa | options={qa_option_count} "
+                f"| query='{query[:80]}'"
+            )
+            return {"query_type": "qa", "search_params": {}}
 
         # ── Tầng 1: Regex — lookup (Điều/Khoản/Điểm) ────────────────────
         lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)
@@ -1487,7 +1497,7 @@ def _build_generate(llm: BaseChatModel):
             )
 
         # ── Build user prompt — conditionally include MCQ steps ───────────────────
-        if query_type == "mcq":
+        if query_type == "qa":
             intent_block = (
                 "QUY TRÌNH BẮT BUỘC KHI TRẢ LỜI TRẮC NGHIỆM:\n"
                 "   Bước 1 — Xác định LUẬT CHÍNH XÁC nhất cho từng phương án: "
@@ -1648,6 +1658,7 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
     elif query_type == "general_chat":
         target = "generate_general_chat"
     else:
+        # qa, mcq, lookup, concept → retrieve
         target = "retrieve"
     logger.info(f"[route] classify → {target}")
     return target
