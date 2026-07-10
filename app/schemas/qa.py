@@ -1,6 +1,7 @@
 """Pydantic models for QA ingestion and retrieval."""
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+import re
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 
 class QAData(BaseModel):
@@ -8,15 +9,32 @@ class QAData(BaseModel):
 
     id: str = Field("", alias="ID")
     question: str = Field(..., alias="Question")
-    options: str = Field("", alias="Options")
+    options: Dict[str, str] = Field(default_factory=dict, alias="Options")
     correct_answer: str = Field("", alias="Correct Answer")
     topic: str = Field("", alias="Topic")
     explanation: str = Field("", alias="Explanation")
-    term: str = Field("", alias="Term")
+    term: str = Field("", alias="Term", description="Term label from MCQ data (Thuật ngữ column)")
     term_content: str = Field("", alias="Term Content")
     reference: str = Field("", alias="Reference")
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def parse_options_string(cls, v: object) -> object:
+        if isinstance(v, dict):
+            return v
+        if not isinstance(v, str):
+            return v
+        result: Dict[str, str] = {}
+        for part in re.split(r"\s*\|\s*", v):
+            part = part.strip()
+            if not part:
+                continue
+            m = re.match(r"^([A-DĐE])[\.\)]\s*(.*)", part)
+            if m:
+                result[m.group(1)] = m.group(2).strip()
+        return result
 
 
 class QADataGroup(BaseModel):
@@ -59,16 +77,13 @@ class QAMetadata(BaseModel):
     created_at: Optional[str] = Field(None, description="Creation timestamp (ISO 8601)")
     updated_at: Optional[str] = Field(None, description="Last update timestamp (ISO 8601)")
     created_by: Optional[str] = Field(None, description="Admin username who created this record")
-    term_label: Optional[str] = Field(None, description="Term label from MCQ data (Thuật ngữ column)")
-    correct_letter: Optional[str] = Field(None, description="Correct answer letter for MCQ (A/B/C/D or ĐÚNG/SAI)")
 
 
 class QARecord(BaseModel):
     """A single QA pair stored in MongoDB's qa_collection, ready to be served by the lookup layer."""
 
     id: Optional[str] = Field(None, alias="_id", description="MongoDB ObjectId as string")
-    question: str = Field(..., description="User question or MCQ question text")
-    : str = Field(..., description="Curated answer or legal explanation")
+    data : QAData = Field(..., description="The question, options, answer, explanation, and related fields")
     metadata: QAMetadata = Field(..., description="Legal metadata for this QA record")
     review_status: Literal["pending", "approved", "rejected"] = Field(
         "pending",
@@ -81,6 +96,10 @@ class QARecord(BaseModel):
     qdrant_id: Optional[str] = Field(
         None,
         description="Qdrant point ID — equals MongoDB _id string for idempotent upserts",
+    )
+    legal_ai_answered: bool = Field(
+        False,
+        description="True if the Legal AI has already answered this question in a chat session, need human review to verify correctness",
     )
 
     model_config = {"populate_by_name": True}
