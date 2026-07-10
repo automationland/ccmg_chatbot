@@ -15,7 +15,8 @@ from typing import Dict, Any
 
 # Import the service and models
 from app.services.web_search_service import WebSearchService, get_web_search_service
-from app.agents.graph import retrieve_rag_and_web_context, CCMGState
+from app.agents.state import CCMGState
+from app.agents.nodes import retrieve_rag_and_web_context
 from app.schemas.chat import ChatResponse
 from app.config.settings import get_settings
 

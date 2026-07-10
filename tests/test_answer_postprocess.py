@@ -1,6 +1,6 @@
 """Unit tests for `_postprocess_generated_answer` and `_append_disclaimer`."""
 
-from app.agents.graph import _postprocess_generated_answer, _append_disclaimer
+from app.agents.helpers.sanitize import _postprocess_generated_answer, _append_disclaimer
 
 
 def test_inserts_paragraph_break_before_second_pin() -> None:

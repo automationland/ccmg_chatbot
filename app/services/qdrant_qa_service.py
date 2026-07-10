@@ -192,6 +192,7 @@ class QdrantQAService:
                 id=r["id"],
                 score=r["score"],
                 payload=r["payload"],
+                question=r["payload"].get("Question", ""),
                 correct_answer=correct_answer,
                 correct_letter=correct_letter,
                 explanation=r["payload"].get("Explanation", ""),

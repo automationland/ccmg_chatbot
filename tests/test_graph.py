@@ -11,24 +11,31 @@ import pytest
 from types import SimpleNamespace
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.agents import graph as graph_module
-from app.agents.graph import (
+from app.agents.graph import build_ccmg_graph
+from app.agents.nodes import (
     extract_query,
-    classify_query,
     grade_documents,
     finalize,
+)
+from app.agents.nodes.classify_query import _build_classify_query
+from app.agents.edges import (
     route_after_classify,
     route_after_grading,
-    CCMGState,
-    GRADE_TOP1_MIN_COSINE,
-    _compute_grade_threshold,
-    _build_history_context,
-    _build_summarize_history,
-    build_ccmg_graph,
 )
+from app.agents.state import CCMGState
+from app.agents.helpers.constants import GRADE_TOP1_MIN_COSINE
+from app.agents.helpers.scoring import _compute_grade_threshold
+from app.agents.helpers.history import _build_history_context
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
+
+def _make_classify_fn():
+    mock_llm = SimpleNamespace()
+    mock_llm.invoke = lambda msgs: SimpleNamespace(content="general_chat")
+    return _build_classify_query(mock_llm)
+
+classify_query = _make_classify_fn()
 
 def _make_state(**overrides) -> CCMGState:
     base: CCMGState = {
@@ -241,7 +248,7 @@ class TestRouteAfterClassify:
 class TestRouteAfterGrading:
     def test_routes_to_generate_when_relevant(self):
         state = _make_state(docs_relevant=True, retrieval_retry=0)
-        assert route_after_grading(state) == "summarize_history"
+        assert route_after_grading(state) == "generate"
 
     def test_routes_to_rewrite_when_irrelevant_first_time(self):
         state = _make_state(docs_relevant=False, retrieval_retry=0)
@@ -249,33 +256,7 @@ class TestRouteAfterGrading:
 
     def test_routes_to_generate_after_max_retries(self):
         state = _make_state(docs_relevant=False, retrieval_retry=1)
-        assert route_after_grading(state) == "summarize_history"
-
-
-class TestSummarizeHistory:
-    def test_skips_when_history_short(self):
-        class FakeLLM:
-            def invoke(self, messages):
-                return SimpleNamespace(content="should not be used")
-
-        node = _build_summarize_history(FakeLLM())
-        result = node(_make_state(messages=[{"role": "user", "content": "Xin chao"}], query="Xin chao"))
-        assert result == {}
-
-    def test_generates_summary_when_history_long(self):
-        class FakeLLM:
-            def invoke(self, messages):
-                return SimpleNamespace(content="Tóm tắt: User hỏi về Điều 5 Luật Nhà ở.")
-
-        node = _build_summarize_history(FakeLLM())
-        long_messages = []
-        for i in range(16):
-            role = "user" if i % 2 == 0 else "assistant"
-            long_messages.append({"role": role, "content": f"Message {i}"})
-
-        result = node(_make_state(messages=long_messages, query="Message 16"))
-        assert "conversation_summary" in result
-        assert "Điều 5" in result["conversation_summary"]
+        assert route_after_grading(state) == "generate"
 
 
 # ─── memory helpers / checkpointer behavior ───────────────────────────────────
@@ -322,7 +303,7 @@ class TestConversationMemory:
                     return SimpleNamespace(content="Mình chưa thấy bạn nói tên.")
                 return SimpleNamespace(content="Đã ghi nhận thông tin của bạn.")
 
-        monkeypatch.setattr(graph_module, "get_search_service", lambda: FakeSearchService())
+        monkeypatch.setattr("app.agents.nodes.retrieve.get_search_service", lambda: FakeSearchService())
 
         graph = build_ccmg_graph(llm=FakeLLM(), checkpointer=MemorySaver())
         config = {"configurable": {"thread_id": "thread-1"}}

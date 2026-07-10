@@ -12,7 +12,7 @@ from typing import Optional, Dict, Any
 from app.core.exceptions import ChatRetrievalError
 from app.services.search_service import get_search_service
 from app.utils.query_retrieval_filters import extract_law_no_from_query
-from app.agents.graph import _extract_law_id
+from app.agents.helpers.retrieval import _extract_law_id
 
 CHAT_SEARCH_TYPE = "dense"
 CHAT_TOP_K = 10

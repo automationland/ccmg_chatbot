@@ -39,7 +39,48 @@ class QASearchResult(BaseModel):
     id: str = Field(..., description="Qdrant point ID")
     score: float = Field(..., description="Dense similarity score from Qdrant")
     payload: Dict[str, Any] = Field(..., description="Full QA row payload stored in Qdrant")
+    question: str = Field("", description="Question text from the matched Qdrant point")
     correct_answer: str = Field("", description="Best‑matching option text")
     correct_letter: str = Field("", description="Letter of the best‑matching option")
     explanation: str = Field("", description="Explanation text from payload")
     choices: List[Dict[str, Any]] = Field([], description="Each parsed option with its similarity score")
+
+
+""" Schemas for QA record in MongoDB. These are used for Law team review before ingesting into Qdrant. The MongoDB schema is more permissive than the standardized CSV schema, allowing for additional fields and optional values. """
+class QAMetadata(BaseModel):
+    """Metadata attached to a QA record — all fields are optional except law_id."""
+
+    law_id: str = Field(..., description="Internal law identifier (e.g. LKDBDS2023)")
+    article_no: Optional[str] = Field(None, description="Article number (e.g. '61')")
+    clause_no: Optional[str] = Field(None, description="Clause number (e.g. '1')")
+    effective_date: Optional[str] = Field(None, description="Effective date (YYYY-MM-DD)")
+    expiry_date: Optional[str] = Field(None, description="Expiry date (YYYY-MM-DD), null if still valid")
+    tags: Optional[List[str]] = Field(None, description="Keywords / legal terms related to this QA")
+    created_at: Optional[str] = Field(None, description="Creation timestamp (ISO 8601)")
+    updated_at: Optional[str] = Field(None, description="Last update timestamp (ISO 8601)")
+    created_by: Optional[str] = Field(None, description="Admin username who created this record")
+    term_label: Optional[str] = Field(None, description="Term label from MCQ data (Thuật ngữ column)")
+    correct_letter: Optional[str] = Field(None, description="Correct answer letter for MCQ (A/B/C/D or ĐÚNG/SAI)")
+
+
+class QARecord(BaseModel):
+    """A single QA pair stored in MongoDB's qa_collection, ready to be served by the lookup layer."""
+
+    id: Optional[str] = Field(None, alias="_id", description="MongoDB ObjectId as string")
+    question: str = Field(..., description="User question or MCQ question text")
+    : str = Field(..., description="Curated answer or legal explanation")
+    metadata: QAMetadata = Field(..., description="Legal metadata for this QA record")
+    review_status: Literal["pending", "approved", "rejected"] = Field(
+        "pending",
+        description="Admin review state: pending (awaiting review) | approved (live) | rejected (invalid)",
+    )
+    synced_to_qdrant: bool = Field(
+        False,
+        description="True when the question vector has been upserted into Qdrant ccmg_qa collection",
+    )
+    qdrant_id: Optional[str] = Field(
+        None,
+        description="Qdrant point ID — equals MongoDB _id string for idempotent upserts",
+    )
+
+    model_config = {"populate_by_name": True}

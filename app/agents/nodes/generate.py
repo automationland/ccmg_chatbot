@@ -1,0 +1,210 @@
+import logging
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+
+from app.agents.state import CCMGState
+from app.agents.prompts import CCMG_SYSTEM_PROMPT
+from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
+from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
+from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
+
+logger = logging.getLogger(__name__)
+
+
+def _build_generate(llm: BaseChatModel):
+    def generate(state: CCMGState) -> dict:
+        """LLM generates the answer using RAG context + web context."""
+        query = state["query"]
+        query_type = state.get("query_type", "concept")
+
+        if query_type == "qa":
+            qa_query = state.get("qa_query_v2")
+            if qa_query:
+                options_str = "\n".join(f"{k}. {v}" for k, v in qa_query.options.items())
+                query = f"{qa_query.question}\n\nCác phương án:\n{options_str}"
+        docs = state.get("retrieved_docs", [])
+        docs_relevant = state.get("docs_relevant", True)
+
+        if not docs or not docs_relevant:
+            logger.info("[generate] fallback triggered due to empty or irrelevant context")
+            return {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
+
+        def _doc_sort_key(doc: dict) -> tuple:
+            meta = doc.get("metadata", {})
+            law_id = meta.get("law_id", "")
+            article = meta.get("article_no")
+            clause = meta.get("clause_no")
+            point = meta.get("point_letter", "")
+            return (
+                law_id,
+                int(article) if article is not None else 9999,
+                int(clause) if clause is not None else 9999,
+                point or "",
+            )
+
+        docs = _prepare_docs_for_generation(sorted(docs, key=_doc_sort_key), query_type)
+        web_text_blocks: list[str] = []
+        web_markdown = _prepare_web_context(state)
+
+        logger.info(
+            f"[generate] query_type={query_type} | query='{query[:80]}' | "
+            f"context_docs={len(docs)} | web_context={'yes' if web_markdown else 'no'}"
+        )
+
+        context_parts = []
+        for i, doc in enumerate(docs):
+            meta = doc.get("metadata", {})
+            citation = meta.get("exact_citation", "")
+            law_title = meta.get("law_title", "")
+            label = f"{law_title} — {citation}" if citation else law_title
+            context_parts.append(f"[{i+1}] {label}\n{doc['content']}")
+
+        context = "\n\n".join(context_parts) if context_parts else "(Không tìm thấy tài liệu liên quan)"
+        if web_markdown:
+            web_context = web_markdown
+        else:
+            web_context_parts = [f"- {block}" for block in web_text_blocks]
+            web_context = (
+                "\n\n".join(web_context_parts)
+                if web_context_parts
+                else "(Không có dữ liệu tham khảo web)"
+            )
+
+        # ── Build user prompt — conditionally include MCQ steps ───────────────────
+        if query_type == "qa":
+            intent_block = (
+                "QUY TRÌNH BẮT BUỘC KHI TRẢ LỜI TRẮC NGHIỆM:\n"
+                "   Bước 1 — Xác định LUẬT CHÍNH XÁC nhất cho từng phương án: "
+                "Đọc tài liệu RAG, tìm điều/khoản/điểm tương ứng với NỘI DUNG CỦA PHƯƠNG ÁN (không phải từ khóa).\n"
+                "   Bước 2 — ƯU TIÊN KHOẢN 1 khi câu hỏi hỏi về thẩm quyền/giải quyết/cấp phép: "
+                "Khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền/ủy kiểm. "
+                "Khi câu hỏi hỏi 'thẩm quyền thuộc về ai/cơ quan nào', đáp án phải ở khoản 1, "
+                "KHÔNG phải khoản 2+. "
+                "Tổ chức đăng ký đất đai thường là cơ quan được ỦY QUYỀN (khoản 2+), không phải thẩm quyền chính.\n"
+                "   Bước 3 — Xác định PHƯƠNG ÁN ĐÚNG: "
+                "Chọn phương án TRÙNG KHỚP nhất với quy định luật. "
+                "Nếu nhiều phương án đều có căn cứ, ưu tiên phương án có điều kiện ÍT HẠN CHẾ NHẤT.\n"
+                "   Bước 4 — LOẠI TRỪ phương án còn lại: "
+                "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
+                "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
+                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n"
+                "   ĐỊNH DẠNG XUẤT (bắt buộc): **Đáp án đúng** → dòng trống → **Căn cứ pháp lý** → 📌 + blockquote "
+                "(CHỈ nội dung luật trong `>`) → dòng trống → **Giải thích** → dòng trống → "
+                "**Tại sao các đáp án khác sai**. CẤM ghép **Giải thích** hoặc **Tại sao...** "
+                "trên cùng dòng với nội dung blockquote hoặc với nhau.\n"
+                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 10-12 dòng.\n\n"
+            )
+        else:
+            intent_block = (
+                "Hướng dẫn trả lời:\n"
+                "   - Câu hỏi này KHÔNG PHẢI trắc nghiệm. KHÔNG dùng định dạng 'Đáp án đúng: X'.\n"
+                "   - Nếu context lấy từ ngân hàng câu hỏi, chỉ dùng phần giải thích và căn cứ pháp lý; "
+                "KHÔNG nhắc phương án A/B/C/D, KHÔNG viết 'Tại sao các đáp án khác sai'.\n"
+                "   - KHÔNG giới thiệu bản thân ở đầu câu trả lời.\n"
+                "   - KHÔNG kết thúc bằng câu gợi ý hỏi thêm.\n"
+                "   - Trả lời ĐÚNG TRỌNG TÂM câu hỏi rồi dừng.\n"
+                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 8-10 dòng.\n"
+                "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
+                "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
+                "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
+                "khoản 2+ = ủy quyền).\n"
+                "   - Khi trả lời lookup/concept: trích luật xong → XUỐNG DÒNG → rồi mới viết "
+                "diễn giải. KHÔNG ghép diễn giải ngay sau dấu chấm cuối câu luật trên cùng dòng.\n\n"
+            )
+
+        user_content = (
+            f"{intent_block}"
+            "Yêu cầu nguồn tham khảo:\n"
+            "1) Ưu tiên tuyệt đối tài liệu RAG nội bộ; web chỉ dùng khi thực sự cần.\n"
+            "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn, trích căn cứ pháp lý từ RAG.\n"
+            "3) Khi RAG và web có dấu hiệu mâu thuẫn: nêu ngắn gọn điểm khác biệt, "
+            "ưu tiên phần có căn cứ điều-khoản rõ ràng.\n"
+            "5) TUYỆT ĐỐI không nói 'dựa trên thông tin tham khảo từ web' hoặc cách diễn đạt nào "
+            "cho thấy câu trả lời lấy từ web.\n"
+            "6) Nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản).\n"
+            "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n"
+            "8) CẤM URL và cấm markdown link dạng [text](URL); mọi căn cứ phải là tên văn bản + "
+            "điều/khoản và trích nội dung từ RAG.\n\n"
+            f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
+            f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
+            f"---\nCâu hỏi của học viên: {query}"
+        )
+
+        prompt_messages = [
+            {"role": "system", "content": CCMG_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+        _dump_prompt_trace("generate", query, prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, _answer_token_limit(query_type))
+        _log_llm_usage(response, "generate")
+
+        content = response.content
+        if isinstance(content, list):
+            answer = "".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        else:
+            answer = str(content)
+
+        answer = _sanitize_web_source_phrasing(answer)
+        answer = _postprocess_generated_answer(answer, query_type)
+        answer = _append_disclaimer(answer, query_type)
+
+        logger.info(f"[generate] answer length={len(answer)} chars")
+        return {"generation": answer}
+
+    return generate
+
+
+def _build_generate_greeting(llm: BaseChatModel):
+    def generate_greeting(state: CCMGState) -> dict:
+        """Handle greetings/chitchat without retrieval."""
+        query = state["query"]
+        logger.info(f"[generate_greeting] query='{query}'")
+
+        prompt_messages = [
+            {"role": "system", "content": CCMG_SYSTEM_PROMPT},
+            {"role": "user", "content": query},
+        ]
+        _dump_prompt_trace("generate_greeting", query, prompt_messages)
+        response = _invoke_llm_with_limit(llm, prompt_messages, _answer_token_limit("greeting"))
+        _log_llm_usage(response, "generate_greeting")
+
+        content = response.content
+        if isinstance(content, list):
+            answer = "".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        else:
+            answer = str(content)
+
+        answer = _sanitize_web_source_phrasing(answer)
+        answer = _postprocess_generated_answer(answer, "greeting")
+
+        logger.info(f"[generate_greeting] answer length={len(answer)} chars")
+        return {"generation": answer}
+
+    return generate_greeting
+
+
+def generate_general_chat(state: CCMGState) -> dict:
+    """Handle off-topic / vague questions with a polite refusal."""
+    query = state["query"]
+    logger.info(f"[generate_general_chat] off-topic query='{query[:100]}'")
+
+    answer = (
+        "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
+        "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
+        "Tôi có thể giúp bạn:\n"
+        "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
+        "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
+        "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
+        "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
+    )
+
+    return {"generation": answer}
