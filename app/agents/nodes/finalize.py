@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 def _insert_qa_record(state: CCMGState) -> None:
     """Insert QARecord into MongoDB if present."""
     qa_record = state.get("qa_record")
-    if not qa_record:
+    if  qa_record is None:
+        logger.info("qa_record is None, no QARecord to save")
         return
 
     settings = get_settings()

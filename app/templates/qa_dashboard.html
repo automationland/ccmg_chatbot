@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QA Record Management</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #f5f6fa;
+  --surface: #fff;
+  --border: #e0e3eb;
+  --text: #1e1e2e;
+  --text-secondary: #6c6f85;
+  --primary: #4f6ef7;
+  --primary-hover: #3b56d9;
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+  --radius: 8px;
+  --shadow: 0 1px 3px rgba(0,0,0,.08);
+}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  height: 100vh;
+  overflow: hidden;
+}
+.header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 24px; background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.header h1 { font-size: 18px; font-weight: 600; }
+.header-actions { display: flex; gap: 8px; align-items: center; }
+.header-actions select { padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; background: var(--surface); }
+.header-actions .count { font-size: 13px; color: var(--text-secondary); }
+.btn { display: inline-flex; align-items: center; gap: 4px; padding: 6px 14px; border-radius: var(--radius); font-size: 13px; font-weight: 500; border: 1px solid var(--border); background: var(--surface); cursor: pointer; color: var(--text); transition: all .12s; }
+.btn:hover { background: #f0f1f5; }
+.btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+.main { display: flex; height: calc(100vh - 57px); }
+.list-panel { width: 320px; min-width: 280px; border-right: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; }
+.edit-panel { flex: 1; overflow-y: auto; padding: 20px 24px; background: var(--bg); }
+.list-header { padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.list-scroll { flex: 1; overflow-y: auto; padding: 8px; }
+.record-card { padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer; transition: all .1s; background: var(--surface); }
+.record-card:hover { border-color: var(--primary); }
+.record-card.active { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(79,110,247,.2); }
+.record-card .q-text { font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.record-card .q-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; }
+.record-card .q-law { color: var(--text-secondary); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 500; color: #fff; }
+.badge-pending { background: var(--warning); }
+.badge-approved { background: var(--success); }
+.badge-rejected { background: var(--danger); }
+.edit-form { max-width: 900px; }
+.edit-form h2 { font-size: 15px; font-weight: 600; margin: 16px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.edit-form h2:first-child { margin-top: 0; }
+.form-row { display: flex; gap: 12px; margin-bottom: 8px; }
+.form-group { flex: 1; display: flex; flex-direction: column; }
+.form-group label { font-size: 12px; font-weight: 500; color: var(--text-secondary); margin-bottom: 3px; }
+.form-group input, .form-group textarea, .form-group select {
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  font-size: 13px; font-family: inherit; background: var(--surface); color: var(--text);
+  transition: border-color .12s; outline: none;
+}
+.form-group input:focus, .form-group textarea:focus, .form-group select:focus { border-color: var(--primary); }
+.form-group textarea { resize: vertical; min-height: 50px; }
+.form-group input[disabled] { background: #f0f1f5; color: var(--text-secondary); cursor: not-allowed; }
+.form-group .checkbox-row { display: flex; gap: 16px; align-items: center; padding-top: 6px; }
+.form-group .checkbox-row label { font-size: 13px; color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 4px; }
+.options-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; margin-bottom: 8px; }
+.opt-row { display: flex; gap: 8px; margin-bottom: 4px; }
+.opt-row input:first-child { width: 50px; flex-shrink: 0; }
+.opt-row input:last-child { flex: 1; }
+.form-actions { margin-top: 16px; display: flex; gap: 8px; align-items: center; }
+.toast { padding: 10px 16px; border-radius: var(--radius); font-size: 13px; font-weight: 500; }
+.toast-success { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+.toast-error { background: #fce4ec; color: #b71c1c; border: 1px solid #f8bbd0; }
+.list-scroll::-webkit-scrollbar, .edit-panel::-webkit-scrollbar { width: 6px; }
+.list-scroll::-webkit-scrollbar-thumb, .edit-panel::-webkit-scrollbar-thumb { background: #ccc; border-radius: 3px; }
+@media (max-width: 768px) {
+  .list-panel { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+  .main { flex-direction: column; }
+  .form-row { flex-direction: column; }
+}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📋 QA Record Management</h1>
+  <div class="header-actions">
+    <select id="statusFilter" onchange="loadRecords()">
+      <option value="">All Status</option>
+      <option value="pending">Pending</option>
+      <option value="approved">Approved</option>
+      <option value="rejected">Rejected</option>
+    </select>
+    <span class="count" id="countLabel">0 records</span>
+    <button class="btn" onclick="loadRecords()">🔄 Refresh</button>
+  </div>
+</div>
+
+<div class="main">
+  <div class="list-panel">
+    <div class="list-header">Records</div>
+    <div class="list-scroll" id="recordList"></div>
+  </div>
+  <div class="edit-panel" id="editPanel">
+    <div style="text-align:center;margin-top:40px;color:var(--text-secondary);">
+      <p style="font-size:32px;margin-bottom:8px;">👈</p>
+      <p>Select a record from the list to view and edit.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = window.location.origin;
+let records = [];
+let selectedId = null;
+
+async function loadRecords() {
+  const status = document.getElementById('statusFilter').value;
+  const params = new URLSearchParams({ skip: '0', limit: '200' });
+  if (status) params.set('status', status);
+  try {
+    const r = await fetch(`${API}/qa/records?${params}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    records = await r.json();
+    document.getElementById('countLabel').textContent = `${records.length} records`;
+    renderList();
+  } catch (e) {
+    document.getElementById('recordList').innerHTML =
+      `<div style="padding:12px;color:var(--danger);font-size:13px;">Failed to load: ${e.message}</div>`;
+  }
+}
+
+function renderList() {
+  const el = document.getElementById('recordList');
+  if (!records.length) {
+    el.innerHTML = '<div style="padding:12px;color:var(--text-secondary);font-size:13px;">No records found.</div>';
+    return;
+  }
+  el.innerHTML = records.map(r => {
+    const id = r._id || r.id;
+    const question = (r.data?.question || '(no question)').slice(0, 100);
+    const law = r.metadata?.law_id || '?';
+    const status = r.review_status || 'pending';
+    const active = id === selectedId ? ' active' : '';
+    return `<div class="record-card${active}" onclick="selectRecord('${id}')">
+      <div class="q-text">${esc(question)}</div>
+      <div class="q-meta">
+        <span class="q-law">${esc(law)}</span>
+        <span class="badge badge-${status}">${status}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function selectRecord(id) {
+  selectedId = id;
+  renderList();
+  try {
+    const r = await fetch(`${API}/qa/records/${id}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const rec = await r.json();
+    renderEditForm(rec);
+  } catch (e) {
+    document.getElementById('editPanel').innerHTML =
+      `<div class="toast toast-error">Failed to load record: ${e.message}</div>`;
+  }
+}
+
+function renderEditForm(rec) {
+  const d = rec.data || {}; const a = rec.ai_answer || {}; const m = rec.metadata || {};
+  const opts = d.options || {}; const optKeys = Object.keys(opts);
+  let optHtml = optKeys.length
+    ? optKeys.map(k => `<div class="opt-row">
+        <input value="${esc(k)}" disabled style="background:#f0f1f5">
+        <input value="${esc(opts[k])}" id="opt_${esc(k)}" placeholder="Value">
+      </div>`).join('')
+    : '<div class="opt-row" style="color:var(--text-secondary);font-size:13px;">No options</div>';
+
+  const statusOpts = ['pending','approved','rejected'].map(s =>
+    `<option value="${s}" ${rec.review_status===s?'selected':''}>${s.charAt(0).toUpperCase()+s.slice(1)}</option>`
+  ).join('');
+
+  document.getElementById('editPanel').innerHTML = `
+  <div class="edit-form">
+    <div id="toastArea"></div>
+    <h2>Question & Answer Data</h2>
+    <div class="form-row">
+      <div class="form-group" style="flex:2">
+        <label>Question</label>
+        <textarea id="f_question" rows="3">${esc(d.question||'')}</textarea>
+      </div>
+      <div class="form-group" style="flex:1">
+        <label>Correct Answer</label>
+        <input id="f_correct_answer" value="${esc(d.correct_answer||'')}">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>ID (CSV row)</label><input id="f_data_id" value="${esc(d.id||'')}"></div>
+      <div class="form-group"><label>Explanation (CSV)</label><input id="f_data_explanation" value="${esc(d.explanation||'')}"></div>
+    </div>
+    <div class="options-group">
+      <label style="font-size:12px;font-weight:500;color:var(--text-secondary);display:block;margin-bottom:4px;">Options</label>
+      <div id="optionsContainer">${optHtml}</div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Topic</label><input id="f_topic" value="${esc(d.topic||'')}"></div>
+      <div class="form-group"><label>Term</label><input id="f_term" value="${esc(d.term||'')}"></div>
+      <div class="form-group"><label>Reference</label><input id="f_reference" value="${esc(d.reference||'')}"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Term Content</label><textarea id="f_term_content" rows="2">${esc(d.term_content||'')}</textarea></div>
+    </div>
+    <h2>AI Answer</h2>
+    <div class="form-row">
+      <div class="form-group"><label>AI Correct Answer</label><input id="f_ai_correct" value="${esc(a.correct_answer||'')}"></div>
+      <div class="form-group"><label>AI Term / Legal Basis</label><input id="f_ai_term" value="${esc(a.term||'')}"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>AI Explanation</label><textarea id="f_ai_explanation" rows="3">${esc(a.explanation||'')}</textarea></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>AI Why Others Wrong</label><textarea id="f_ai_why_wrong" rows="3">${esc(a.why_others_wrong||'')}</textarea></div>
+    </div>
+    <h2>Metadata</h2>
+    <div class="form-row">
+      <div class="form-group"><label>Law ID</label><input id="f_law_id" value="${esc(m.law_id||'')}"></div>
+      <div class="form-group"><label>Article No</label><input id="f_article" value="${esc(m.article_no||'')}"></div>
+      <div class="form-group"><label>Clause No</label><input id="f_clause" value="${esc(m.clause_no||'')}"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Effective Date</label><input id="f_eff_date" value="${esc(m.effective_date||'')}" placeholder="YYYY-MM-DD"></div>
+      <div class="form-group"><label>Expiry Date</label><input id="f_expiry_date" value="${esc(m.expiry_date||'')}" placeholder="YYYY-MM-DD"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Meta Topic</label><input id="f_meta_topic" value="${esc(m.topic||'')}"></div>
+      <div class="form-group"><label>Meta Reference</label><input id="f_meta_ref" value="${esc(m.reference||'')}"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Tags (comma-separated)</label><input id="f_tags" value="${esc((m.tags||[]).join(', '))}"></div>
+      <div class="form-group"><label>Created By</label><input id="f_created_by" value="${esc(m.created_by||'')}"></div>
+    </div>
+    <h2>System</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Review Status</label>
+        <select id="f_status">${statusOpts}</select>
+      </div>
+      <div class="form-group">
+        <label>Qdrant ID</label>
+        <input id="f_qdrant_id" value="${esc(rec.qdrant_id||'')}">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <div class="checkbox-row">
+          <label><input type="checkbox" id="f_synced" ${rec.synced_to_qdrant?'checked':''}> Synced to Qdrant</label>
+          <label><input type="checkbox" id="f_legal_ai" ${rec.legal_ai_answered?'checked':''}> Legal AI Answered</label>
+        </div>
+      </div>
+    </div>
+    <div class="form-row" style="margin-top:12px;">
+      <div class="form-group"><label>Record ID</label><input disabled value="${esc(rec._id||rec.id||'')}"></div>
+      <div class="form-group"><label>Created At</label><input disabled value="${esc(m.created_at||'(not set)')}"></div>
+      <div class="form-group"><label>Updated At</label><input disabled value="${esc(m.updated_at||'(not set)')}"></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" id="saveBtn" onclick="saveRecord('${esc(rec._id||rec.id)}')">💾 Save Changes</button>
+      <span id="saveStatus"></span>
+    </div>
+  </div>`;
+}
+
+async function saveRecord(id) {
+  const $ = id => document.getElementById(id);
+  const val = id => $(id)?.value ?? '';
+  const checked = id => $(id)?.checked ?? false;
+
+  const tagsRaw = val('f_tags');
+  const tags = tagsRaw ? tagsRaw.split(',').map(t => t.trim()).filter(Boolean) : null;
+
+  const optContainer = document.getElementById('optionsContainer');
+  const optRows = optContainer?.querySelectorAll('.opt-row') || [];
+  const options = {};
+  optRows.forEach(row => {
+    const inputs = row.querySelectorAll('input');
+    if (inputs.length >= 2) {
+      const k = inputs[0].value.trim();
+      const v = inputs[1].value;
+      if (k) options[k] = v;
+    }
+  });
+
+  const body = {
+    data: {
+      id: val('f_data_id'),
+      question: val('f_question'),
+      options,
+      correct_answer: val('f_correct_answer'),
+      topic: val('f_topic'),
+      term: val('f_term'),
+      term_content: val('f_term_content'),
+      reference: val('f_reference'),
+      explanation: val('f_data_explanation'),
+    },
+    ai_answer: {
+      correct_answer: val('f_ai_correct'),
+      term: val('f_ai_term'),
+      explanation: val('f_ai_explanation'),
+      why_others_wrong: val('f_ai_why_wrong'),
+    },
+    metadata: {
+      law_id: val('f_law_id'),
+      article_no: val('f_article') || null,
+      clause_no: val('f_clause') || null,
+      effective_date: val('f_eff_date') || null,
+      expiry_date: val('f_expiry_date') || null,
+      topic: val('f_meta_topic') || null,
+      reference: val('f_meta_ref') || null,
+      tags,
+      created_by: val('f_created_by') || null,
+    },
+    review_status: val('f_status'),
+    synced_to_qdrant: checked('f_synced'),
+    legal_ai_answered: checked('f_legal_ai'),
+    qdrant_id: val('f_qdrant_id') || null,
+  };
+
+  const btn = document.getElementById('saveBtn');
+  const statusEl = document.getElementById('saveStatus');
+  btn.disabled = true;
+  statusEl.textContent = 'Saving...';
+  statusEl.style.color = 'var(--text-secondary)';
+
+  try {
+    const r = await fetch(`${API}/qa/records/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      const text = await r.text();
+      throw new Error(`HTTP ${r.status}: ${text.slice(0, 200)}`);
+    }
+    showToast('✅ Record saved successfully!', 'success');
+    statusEl.textContent = '';
+    await loadRecords();
+    selectRecord(id);
+  } catch (e) {
+    showToast('❌ ' + e.message, 'error');
+    statusEl.textContent = '';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function esc(str) {
+  if (str == null) return '';
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+
+function showToast(msg, type) {
+  const area = document.getElementById('toastArea');
+  if (!area) return;
+  area.innerHTML = `<div class="toast toast-${type}">${msg}</div>`;
+  setTimeout(() => { area.innerHTML = ''; }, 4000);
+}
+
+loadRecords();
+</script>
+</body>
+</html>

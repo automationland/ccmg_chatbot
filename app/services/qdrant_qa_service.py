@@ -120,6 +120,30 @@ class QdrantQAService:
 
         logger.info(f"Finished indexing {len(valid)} QAData objects into '{self.collection_name}'")
 
+    def index_single_qa(self, qa_data: QAData) -> str:
+        """Index a single QAData object into Qdrant and return the point ID."""
+        if not qa_data.question.strip():
+            raise ValueError("Cannot index QAData with empty question")
+
+        self._ensure_collection()
+
+        point_id = str(uuid.uuid4())
+        dense_embedding = self.embedding_service.encode_single(qa_data.question)
+        payload = qa_data.model_dump(by_alias=True)
+
+        self.client.upsert(
+            collection_name=self.collection_name,
+            points=[
+                PointStruct(
+                    id=point_id,
+                    vector={self.dense_vector_name: dense_embedding},
+                    payload=payload,
+                )
+            ],
+        )
+        logger.info(f"Indexed single QA to Qdrant: point_id={point_id}")
+        return point_id
+
     @staticmethod
     def _parse_options(options: Dict[str, str]) -> List[Dict[str, Any]]:
         """Convert options dict (letter → text) into list format with score slot."""

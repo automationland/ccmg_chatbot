@@ -48,6 +48,11 @@ def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"
         logger.info("[route] grade → generate (summarize_history DISABLED)")
         return "generate"
 
+    # QA: skip rewrite_query để giữ nguyên câu hỏi + options gốc
+    if state.get("query_type") == "qa":
+        logger.info("[route] grade → generate (qa bypass rewrite_query)")
+        return "generate"
+
     if state.get("retrieval_retry", 0) >= 1:
         logger.info("[route] grade → generate (max retries reached, force generate)")
         return "generate"

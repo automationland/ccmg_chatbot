@@ -1,7 +1,7 @@
 """Main FastAPI application."""
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import chat, search, data_management, health, analyzer
+from app.routers import chat, search, data_management, health, analyzer, qa_management, dashboard
 from app.config.settings import get_settings
 from app.core.lifespan import lifespan
 
@@ -35,6 +35,8 @@ app.include_router(chat.router)
 app.include_router(search.router)
 app.include_router(data_management.router)
 app.include_router(analyzer.router)
+app.include_router(qa_management.router)
+app.include_router(dashboard.router)
 
 
 if __name__ == "__main__":

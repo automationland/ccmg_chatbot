@@ -85,6 +85,30 @@ class QAMongoRepository:
         cursor = self.collection.find(query, projection=projection).sort("metadata.created_at", -1).skip(skip).limit(limit)
         return [QARecord.model_validate(doc) for doc in cursor]
 
+    def replace_record(self, qa_id: str, qa_record: QARecord) -> bool:
+        """Replace the entire QA record document in MongoDB.
+
+        Args:
+            qa_id: MongoDB ObjectId string (kept unchanged).
+            qa_record: New QARecord to replace the existing document.
+
+        Returns:
+            True if a document was replaced.
+        """
+        oid = self._to_oid(qa_id)
+        if not oid:
+            return False
+
+        doc = qa_record.model_dump(by_alias=True, exclude_none=False)
+        doc.pop("_id", None)
+        doc["metadata.updated_at"] = datetime.now(timezone.utc).isoformat()
+
+        result = self.collection.replace_one(
+            {"_id": oid},
+            doc,
+        )
+        return result.modified_count > 0
+
     def update_qa(self, qa_id: str, updates: Dict[str, Any]) -> bool:
         """Update arbitrary fields of a QA record.
 

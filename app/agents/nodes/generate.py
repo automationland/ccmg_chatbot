@@ -74,6 +74,8 @@ def _parse_markdown_to_qa_answer(text: str) -> QAAnswer:
     correct_answer = correct_answer.rstrip("*").strip()
     if correct_answer.startswith(":"):
         correct_answer = correct_answer[1:].strip()
+    # normalize [X]: text → X. text, and X: text → X. text
+    correct_answer = re.sub(r"^\[?([A-ZĐ])\]?:\s*", r"\1. ", correct_answer)
 
     term_lines = [l for l in term.split("\n") if l.strip() and not l.strip().startswith("*")]
     term = "\n".join(term_lines).strip()
@@ -93,7 +95,13 @@ def _build_qa_record(state: CCMGState, qa_answer: QAAnswer) -> QARecord | None:
     docs = state.get("retrieved_docs", [])
 
     if not qa_query:
+        logger.warning("[generate] cannot build QARecord: missing qa_query_v2 in state")
         return None
+
+    if not qa_answer.correct_answer and not qa_answer.term:
+        logger.warning("[generate] LLM parse failed, building fallback QARecord from qa_query_v2")
+        data = QAData(question=qa_query.question, options=qa_query.options)
+        return QARecord(data=data, ai_answer=None, metadata=None, legal_ai_answered=False)
 
     law_id = ""
     article_no = None
@@ -157,7 +165,15 @@ def _build_generate(llm: BaseChatModel):
 
         if not docs or not docs_relevant:
             logger.info("[generate] fallback triggered due to empty or irrelevant context")
-            return {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
+            result = {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
+            if query_type == "qa":
+                qa_answer = QAAnswer(correct_answer="", term="", explanation="", why_others_wrong="")
+                result["qa_answer"] = qa_answer
+                qa_record = _build_qa_record(state, qa_answer)
+                result["qa_record"] = qa_record
+                if qa_record:
+                    logger.info("[generate] qa_record created (fallback path)")
+            return result
 
         def _doc_sort_key(doc: dict) -> tuple:
             meta = doc.get("metadata", {})
@@ -295,7 +311,8 @@ def _build_generate(llm: BaseChatModel):
             result["qa_record"] = qa_record
             
             if qa_record:
-                logger.info(f"[generate] qa_record created: law_id={qa_record.metadata.law_id}")
+                law_id = qa_record.metadata.law_id if qa_record.metadata else "N/A"
+                logger.info(f"[generate] qa_record created: law_id={law_id}")
         return result
 
     return generate

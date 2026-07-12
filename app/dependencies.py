@@ -69,4 +69,11 @@ def get_qdrant_qa_service() -> QdrantQAService:
 @lru_cache()
 def get_qa_mongo_repository() -> "QAMongoRepository":
     """Singleton QAMongoRepository for MongoDB QA record operations."""
-    return QAMongoRepository()
+    from app.config.settings import get_settings
+    s = get_settings()
+    return QAMongoRepository(
+        mongo_url=s.mongodb_url,
+        database_name=s.mongodb_database,
+        collection_name=s.mongodb_qa_collection,
+        timeout_ms=s.mongodb_timeout_ms,
+    )
