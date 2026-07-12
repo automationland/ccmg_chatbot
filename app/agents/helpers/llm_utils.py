@@ -105,3 +105,7 @@ def _normalize_message(msg: Any) -> tuple[Optional[str], str]:
             role = "assistant"
 
     return role, content.strip()
+
+def _llm_structured_output(llm: BaseChatModel, messages: list[dict[str, str]], output_schema: Any) -> Any:
+    structured_llm = llm.with_structured_output(output_schema)
+    return structured_llm.invoke(messages)

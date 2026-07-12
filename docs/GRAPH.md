@@ -162,10 +162,9 @@ For `query_type = "qa"`, the graph has an **express bypass**: instead of going d
 - **File:** `app/agents/nodes/generate.py`
 - **Factory:** `_build_generate(llm)`
 - Bakes `CCMG_SYSTEM_PROMPT` + RAG context + web context into user message.
-- Two output formats:
-  - **qa:** MCQ step-by-step (Bước 1..4) with answer + legal basis + explanation.
-  - **concept/lookup:** concise Q&A with citation-first layout.
-- Post-processes: sanitize → postprocess → disclaimer.
+- Two output paths:
+  - **qa (fallback, bypass skipped):** Uses `llm.with_structured_output(QAAnswer)` → `_format_qa_answer()` to produce structured answer with `correct_answer`, `term` (legal basis), `explanation`, `why_others_wrong`. Early return before generic prompt.
+  - **concept/lookup:** Concise Q&A with citation-first layout, post-processed via sanitize → postprocess → disclaimer.
 - Falls back to static "xin lỗi..." if no relevant docs.
 
 ### `generate_greeting`
@@ -275,11 +274,11 @@ class CCMGState(TypedDict):
 |---|---|---|
 | **Collection** | `ccmg_qa` (curated QA pairs) | Law documents collection (hybrid search) |
 | **Search** | Dense vector (Question → Question) | Hybrid dense + BM25 + ColBERT → RRF fusion |
-| **Answer** | From pre-indexed `Correct Answer` + `Explanation` | LLM generates from RAG context + web |
+| **Answer** | From pre-indexed `Correct Answer` + `Explanation` | Structured output via `with_structured_output(QAAnswer)` → `_format_qa_answer()` |
 | **Speed** | ~100ms | ~2-5s |
 | **Cost** | 0 LLM tokens | 400-650 LLM output tokens + embeddings |
 | **Use case** | High-confidence exact match | Ambiguous / multi-law / needs reasoning |
-| **"Tại sao các đáp án khác sai"** | ❌ | ✅ LLM phân tích |
+| **"Tại sao các đáp án khác sai"** | ❌ | ✅ `QAAnswer.why_others_wrong` |
 | **Web search** | ❌ | ✅ Parallel web search |
 
 ## `build_ccmg_graph(llm, checkpointer=None)` — Wiring

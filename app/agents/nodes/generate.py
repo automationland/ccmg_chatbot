@@ -1,8 +1,10 @@
 import logging
+import re
+from datetime import datetime, timezone
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage
 
+from app.schemas.qa import QAAnswer, QAData, QAMetadata, QARecord
 from app.agents.state import CCMGState
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
 from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
@@ -10,6 +12,133 @@ from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_l
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_markdown_to_qa_answer(text: str) -> QAAnswer:
+    correct_answer = ""
+    explanation = ""
+    term = ""
+    why_others_wrong = ""
+
+    lines = text.split("\n")
+    current_section = None
+    section_buf: list[str] = []
+
+    def flush_section():
+        nonlocal correct_answer, explanation, term, why_others_wrong
+        content = "\n".join(section_buf).strip()
+        if not content:
+            return
+        if current_section == "correct_answer":
+            correct_answer = content
+        elif current_section == "explanation":
+            explanation = content
+        elif current_section == "term":
+            term = content
+        elif current_section == "why_others_wrong":
+            why_others_wrong = content
+
+    for line in lines:
+        stripped = line.strip()
+
+        m = re.match(r"\*\*Đáp án đúng[^:]*:(.*)", stripped)
+        if m:
+            flush_section()
+            current_section = "correct_answer"
+            section_buf = [m.group(1).strip().lstrip("**").strip()]
+            continue
+
+        if re.match(r"\*\*Giải thích\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
+            flush_section()
+            current_section = "explanation"
+            section_buf = []
+            continue
+
+        if re.match(r"\*\*Căn cứ pháp lý\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
+            flush_section()
+            current_section = "term"
+            section_buf = []
+            continue
+
+        if re.match(r"\*\*Tại sao các đáp án khác sai\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
+            flush_section()
+            current_section = "why_others_wrong"
+            section_buf = []
+            continue
+
+        if current_section:
+            section_buf.append(line)
+
+    flush_section()
+
+    correct_answer = correct_answer.rstrip("*").strip()
+    if correct_answer.startswith(":"):
+        correct_answer = correct_answer[1:].strip()
+
+    term_lines = [l for l in term.split("\n") if l.strip() and not l.strip().startswith("*")]
+    term = "\n".join(term_lines).strip()
+
+    return QAAnswer(
+        correct_answer=correct_answer,
+        term=term,
+        explanation=explanation,
+        why_others_wrong=why_others_wrong,
+    )
+
+
+def _build_qa_record(state: CCMGState, qa_answer: QAAnswer) -> QARecord | None:
+    """Build a QARecord from available state after generation."""
+    qa_query = state.get("qa_query_v2")
+    qa_result = state.get("qa_search_result")
+    docs = state.get("retrieved_docs", [])
+
+    if not qa_query:
+        return None
+
+    law_id = ""
+    article_no = None
+    clause_no = None
+    for doc in docs:
+        meta = doc.get("metadata", {})
+        lid = meta.get("law_id")
+        if lid:
+            law_id = lid
+            article_no = meta.get("article_no")
+            clause_no = meta.get("clause_no")
+            break
+
+    now_str = datetime.now(timezone.utc).isoformat()
+
+    qa_data = QAData(
+        question=qa_query.question,
+        options=qa_query.options,
+        correct_answer=qa_answer.correct_answer,
+        explanation=qa_answer.explanation,
+        term=qa_answer.term,
+        reference=qa_result.payload.get("Reference", "") if qa_result else "",
+        term_content=qa_result.payload.get("Term Content", "") if qa_result else "",
+    )
+
+    metadata = QAMetadata(
+        law_id=law_id or "UNKNOWN",
+        article_no=str(article_no) if article_no else None,
+        clause_no=str(clause_no) if clause_no else None,
+        effective_date=None,
+        expiry_date=None,
+        topic=qa_result.payload.get("Topic", "") if qa_result else None,
+        reference=qa_result.payload.get("Reference", "") if qa_result else None,
+        tags=None,
+        created_at=now_str,
+        updated_at=now_str,
+        created_by=None,
+    )
+
+    return QARecord(
+        data=qa_data,
+        ai_answer=qa_answer,
+        metadata=metadata,
+        legal_ai_answered=True,
+    )
 
 
 def _build_generate(llm: BaseChatModel):
@@ -89,11 +218,14 @@ def _build_generate(llm: BaseChatModel):
                 "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
                 "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
                 "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n"
-                "   ĐỊNH DẠNG XUẤT (bắt buộc): **Đáp án đúng** → dòng trống → **Căn cứ pháp lý** → 📌 + blockquote "
-                "(CHỈ nội dung luật trong `>`) → dòng trống → **Giải thích** → dòng trống → "
-                "**Tại sao các đáp án khác sai**. CẤM ghép **Giải thích** hoặc **Tại sao...** "
-                "trên cùng dòng với nội dung blockquote hoặc với nhau.\n"
-                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 10-12 dòng.\n\n"
+                "   ĐỊNH DẠNG XUẤT (bắt buộc):\n"
+                "   **Đáp án đúng: [chữ cái] : Nội dung đáp án đúng**\n\n"
+                "   **Căn cứ pháp lý**\n"
+                "   📌 [điểm x], khoản [y], Điều [z] - [Tên luật]\n\n"
+                "   **Giải thích**\n"
+                "   [Giải thích tại sao đáp án đúng]\n\n"
+                "   **Tại sao các đáp án khác sai**\n"
+                "   [Phân tích từng phương án sai]\n\n"
             )
         else:
             intent_block = (
@@ -152,9 +284,19 @@ def _build_generate(llm: BaseChatModel):
         answer = _sanitize_web_source_phrasing(answer)
         answer = _postprocess_generated_answer(answer, query_type)
         answer = _append_disclaimer(answer, query_type)
+        qa_answer = _parse_markdown_to_qa_answer(answer)
 
-        logger.info(f"[generate] answer length={len(answer)} chars")
-        return {"generation": answer}
+        logger.info(f"[generate] answer length={len(answer)} chars | answer_content={answer}")
+        logger.info(f"[generate] qa_answer={qa_answer.dict()}")
+
+        result = {"generation": answer, "qa_answer": qa_answer}
+        if query_type == "qa":
+            qa_record = _build_qa_record(state, qa_answer)
+            result["qa_record"] = qa_record
+            
+            if qa_record:
+                logger.info(f"[generate] qa_record created: law_id={qa_record.metadata.law_id}")
+        return result
 
     return generate
 

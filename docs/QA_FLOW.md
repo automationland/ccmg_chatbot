@@ -151,37 +151,9 @@ QASearchResult { id, score, payload, correct_answer, correct_letter, explanation
 
 Chuyển `QASearchResult` thành generation text cho user.
 
-**Format output:**
-```markdown
-**Đáp án đúng: {correct_letter}. {correct_answer}**
+**Format output:** Uses `_format_qa_answer()` helper (`app/agents/helpers/qa_formatter.py:13-50`), shared with the `generate` fallback path. Output includes **Câu hỏi**, **Các phương án**, **Đáp án đúng**, **Giải thích**, **Căn cứ pháp lý**, and optionally **Thuật ngữ liên quan**.
 
-{explanation}
-
-📌 {payload.Reference}
-```
-
-**Implementation:**
-```python
-def qa_format_result(state: CCMGState) -> dict:
-    result = state.get("qa_search_result")
-    if not result:
-        return {"generation": None}
-
-    payload = result.payload
-    correct_letter = result.correct_letter
-    correct_answer = result.correct_answer
-    explanation = result.explanation
-    reference = payload.get("Reference", "")
-
-    parts = [f"**Đáp án đúng: {correct_letter}. {correct_answer}**"]
-    if explanation:
-        parts.append(explanation)
-    if reference:
-        parts.append(f"\U0001F4CC {reference}")
-
-    answer = _append_disclaimer("\n\n".join(parts), "qa")
-    return {"generation": answer}
-```
+**Implementation:** See `app/agents/nodes/qa_format.py:9-28`. Delegates formatting to `_format_qa_answer()`.
 
 **Returns:** `{"generation": str}` → `finalize` → `END`
 
@@ -269,11 +241,11 @@ graph.add_edge("qa_format_result", "finalize")
 |---|---|---|
 | **Collection** | `ccmg_qa` (curated QA pairs) | Law documents collection (hybrid search) |
 | **Search** | Dense vector (Question → Question) | Hybrid dense + BM25 + ColBERT → RRF fusion |
-| **Answer** | From pre‑indexed `Correct Answer` + `Explanation` | LLM generates from RAG context + web |
+| **Answer** | From pre‑indexed `Correct Answer` + `Explanation` | Structured output via `with_structured_output(QAAnswer)` → formatted by `_format_qa_answer()` |
 | **Speed** | ~100ms (1 Qdrant query + 1 embedding) | ~2-5s (hybrid search + rerank + LLM) |
 | **Cost** | 0 LLM tokens | 400-650 LLM output tokens + embeddings |
 | **Use case** | High‑confidence exact match | Ambiguous / multi‑law / needs reasoning |
-| **"Tại sao các đáp án khác sai"** | ❌ Không có | ✅ LLM phân tích |
+| **"Tại sao các đáp án khác sai"** | ❌ Không có | ✅ Via `QAAnswer.why_others_wrong` |
 | **Web search** | ❌ | ✅ Parallel web search |
 
 ## Files Summary
@@ -288,4 +260,8 @@ graph.add_edge("qa_format_result", "finalize")
 | `app/agents/nodes/__init__.py` | **EDIT** — export new nodes |
 | `app/agents/edges/__init__.py` | **EDIT** — export `route_after_qa_search` |
 | `app/agents/graph.py` | **EDIT** — wire new nodes/edges |
+| `app/schemas/qa.py` | **CREATE** — `QAAnswer` model for structured output |
+| `app/agents/helpers/qa_formatter.py` | **CREATE** — `_format_qa_answer` + `_unwrap_pipes` shared helpers |
+| `app/agents/helpers/__init__.py` | **EDIT** — export `_format_qa_answer`, `_unwrap_pipes` |
+| `app/agents/nodes/generate.py` | **EDIT** — `query_type == "qa"` uses `with_structured_output(QAAnswer)` + `_format_qa_answer()` (early return); old verbose prompt removed |
 | `docs/GRAPH.md` | **EDIT** — update flow diagram |

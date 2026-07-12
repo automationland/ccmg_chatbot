@@ -18,7 +18,7 @@ from app.services.qdrant_service import QdrantManager
 from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
-
+from app.repositories.qa_repository import QAMongoRepository
 
 @lru_cache()
 def get_rag_service() -> RAGService:
@@ -65,3 +65,8 @@ def get_qdrant() -> QdrantManager:
 def get_qdrant_qa_service() -> QdrantQAService:
     """Singleton QdrantQAService for QA pair operations."""
     return get_qa_service()
+
+@lru_cache()
+def get_qa_mongo_repository() -> "QAMongoRepository":
+    """Singleton QAMongoRepository for MongoDB QA record operations."""
+    return QAMongoRepository()

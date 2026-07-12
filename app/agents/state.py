@@ -2,7 +2,7 @@ from typing import TypedDict, Annotated
 
 from langgraph.graph.message import add_messages
 
-from app.schemas.qa import QAQueryV2, QASearchResult
+from app.schemas.qa import QAAnswer, QAQueryV2, QARecord, QASearchResult
 
 
 class CCMGState(TypedDict):
@@ -23,3 +23,5 @@ class CCMGState(TypedDict):
     is_followup: bool              # force rewrite for follow-up context
     qa_query_v2: QAQueryV2 | None
     qa_search_result: QASearchResult | None
+    qa_answer: QAAnswer | None
+    qa_record: QARecord | None

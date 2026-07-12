@@ -29,6 +29,7 @@ from app.agents.helpers.retrieval import (
 )
 from app.agents.helpers.history import _build_history_context
 from app.agents.helpers.scoring import _compute_grade_threshold
+from app.agents.helpers.qa_formatter import _format_qa_answer, _unwrap_pipes
 
 __all__ = [
     "_reranker_model",
@@ -52,4 +53,6 @@ __all__ = [
     "_should_use_web_search",
     "_build_history_context",
     "_compute_grade_threshold",
+    "_format_qa_answer",
+    "_unwrap_pipes",
 ]
