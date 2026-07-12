@@ -25,4 +25,4 @@ def qa_format_result(state: CCMGState) -> dict:
     )
 
     logger.info(f"[qa_format] answer length={len(answer)} chars")
-    return {"generation": answer}
+    return {"generation": answer, "qa_answer": None, "qa_record": None}

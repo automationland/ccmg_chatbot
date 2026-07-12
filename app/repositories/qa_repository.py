@@ -107,7 +107,7 @@ class QAMongoRepository:
             {"_id": oid},
             doc,
         )
-        return result.modified_count > 0
+        return result.matched_count > 0
 
     def update_qa(self, qa_id: str, updates: Dict[str, Any]) -> bool:
         """Update arbitrary fields of a QA record.
