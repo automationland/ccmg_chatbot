@@ -15,9 +15,10 @@ from app.services.health_service import HealthService
 from app.services.law_ingest_service import LawIngestionService
 from app.services.chat_history_service import ChatHistoryService
 from app.services.qdrant_service import QdrantManager
+from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
-
+from app.repositories.qa_repository import QAMongoRepository
 
 @lru_cache()
 def get_rag_service() -> RAGService:
@@ -58,3 +59,21 @@ def get_law_ingest_service() -> LawIngestionService:
 def get_qdrant() -> QdrantManager:
     """Singleton QdrantManager."""
     return QdrantManager()
+
+
+@lru_cache()
+def get_qdrant_qa_service() -> QdrantQAService:
+    """Singleton QdrantQAService for QA pair operations."""
+    return get_qa_service()
+
+@lru_cache()
+def get_qa_mongo_repository() -> "QAMongoRepository":
+    """Singleton QAMongoRepository for MongoDB QA record operations."""
+    from app.config.settings import get_settings
+    s = get_settings()
+    return QAMongoRepository(
+        mongo_url=s.mongodb_url,
+        database_name=s.mongodb_database,
+        collection_name=s.mongodb_qa_collection,
+        timeout_ms=s.mongodb_timeout_ms,
+    )

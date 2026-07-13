@@ -1,0 +1,131 @@
+import re
+
+
+_LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("LCC2024", re.compile(
+        r"(?:Luật\s+)?Công\s+chứng(?:\s*2024)?|LCC2024",
+        re.IGNORECASE
+    )),
+    ("LKDBDS2023", re.compile(
+        r"(?:Luật\s+)?[Kk]inh\s+doanh\s+[Bb]ất\s+động\s+sản(?:\s*2023)?|LKDBDS2023",
+        re.IGNORECASE
+    )),
+    ("LNO2023", re.compile(
+        r"(?:Luật\s+)?[Nn]hà\s+ở(?:\s*2023)?|LNO2023",
+        re.IGNORECASE
+    )),
+    ("LDD2024-SDBS", re.compile(
+        r"(?:Luật\s+)?[Đđ]ất\s+đai(?:\s*2024)?(?:\s*[,;-]?\s*(?:sửa\s*đổi|bổ\s*sung|sửa\s*đổi,\s*bổ\s*sung))+"
+        r"|LDD2024[-_]SDBS",
+        re.IGNORECASE
+    )),
+    ("LDD2024", re.compile(
+        r"(?:Luật\s+)?[Đđ]ất\s+đai(?:\s*2024)?|LDD2024",
+        re.IGNORECASE
+    )),
+    ("LDS2015", re.compile(
+        r"(?:Bộ\s+luật\s+|[Ll]uật\s+)[Dd]ân\s+sự(?:\s*2015)?|LDS2015",
+        re.IGNORECASE
+    )),
+    ("LDT", re.compile(
+        r"(?:Luật\s+)?[Đđ]ầu\s+tư(?:\s*2025)?|LDT\b|LDT2025",
+        re.IGNORECASE
+    )),
+    ("LXD2014", re.compile(
+        r"(?:Luật\s+)?[Xx]ây\s+dựng(?:\s*2014)?|LXD2014",
+        re.IGNORECASE
+    )),
+    ("LCRT2022", re.compile(
+        r"(?:Luật\s+)?[Pp]hòng(?:\s*,)?\s*chống\s+rửa\s+tiền(?:\s*2022)?|LCRT2022",
+        re.IGNORECASE
+    )),
+    ("LTHUETNCN-SDBS", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+cá\s+nhân(?:\s*[,;-]?\s*(?:sửa\s*đổi|bổ\s*sung|sửa\s*đổi,\s*bổ\s*sung))+"
+        r"|LTHUETNCN[-_]SDBS",
+        re.IGNORECASE
+    )),
+    ("LTHUETNCN2007", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+cá\s+nhân(?:\s*2007)?|LTHUETNCN2007",
+        re.IGNORECASE
+    )),
+    ("LTHUETNDN", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+doanh\s+nghiệp|LTHUETNDN",
+        re.IGNORECASE
+    )),
+    ("LTHUE-SDBS", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+sửa\s*đổi\s*bổ\s*sung|LTHUE[-_]SDBS",
+        re.IGNORECASE
+    )),
+    ("LTHUEGTGT2024", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Gg]iá\s+trị\s+gia\s+tăng(?:\s*2024)?|LTHUEGTGT2024",
+        re.IGNORECASE
+    )),
+    ("LTHUESDDPHINONGNGHIEP2024", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+sử\s+dụng\s+đất\s+phi\s+nông\s+nghiệp(?:\s*2024)?|LTHUESDDPHINONGNGHIEP2024",
+        re.IGNORECASE
+    )),
+    ("LTHUESDDNONGNGHIEP1993", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+sử\s+dụng\s+đất\s+nông\s+nghiệp(?:\s*1993)?|LTHUESDDNONGNGHIEP1993",
+        re.IGNORECASE
+    )),
+]
+
+_GREETING_PATTERNS = re.compile(
+    r"^(xin\s+chào|chào|hello|hi|hey|xin\s+lỗi|cảm\s+ơn|thanks|thank\s+you"
+    r"|bạn\s+(là\s+)?ai|bạn\s+tên\s+gì|giới\s+thiệu"
+    r"|help|hướng\s+dẫn|bạn\s+làm\s+được\s+gì"
+    r"|ok|oke|ừ|vâng|dạ|được)\b",
+    re.IGNORECASE,
+)
+
+_LEGAL_KEYWORDS = re.compile(
+    r"(?:lu[aâậ]t|[dđ]i[eêề]u|kho[aả]n|[dđ]i[eể]m|ngh[iị]\s*[dđ][iị]nh|th[oô]ng\s*t[uư]"
+    r"|b[aấ]t\s*[dđ][oộ]ng\s*s[aả]n|[dđ][aấ]t\s*[dđ]ai"
+    r"|nh[aà]\s*[oở]|x[aâ]y\s*d[uự]ng|m[oô]i\s*gi[oớ]i|kinh\s*doanh|thu[eế]|d[aâ]n\s*s[uự]|[dđ][aầ]u\s*t[uư]"
+    r"|r[uử]a\s*ti[eề]n|ch[uứ]ng\s*ch[iỉ]|h[aà]nh\s*ngh[eề]|ccmg|s[aá]t\s*h[aạ]ch|[oô]n\s*thi"
+    r"|quy[eề]n\s*s[uử]\s*d[uụ]ng|s[oở]\s*h[uữ]u|chuy[eể]n\s*nh[uượ]ng|cho\s*thu[eê]|th[eế]\s*ch[aấ]p"
+    r"|gi[aấ]y\s*ch[uứ]ng\s*nh[aậ]n|quy\s*ho[aạ]ch|b[oồ]i\s*th[uườ]ng|gi[aả]i\s*ph[oó]ng|t[aá]i\s*[dđ][iị]nh\s*c[uư]"
+    r"|[dđ][aă]ng\s*k[yý]|c[aấ]p\s*ph[eé]p|h[oợ]p\s*[dđ][oồ]ng|giao\s*d[iị]ch|c[oô]ng\s*ch[uứ]ng"
+    r"|s[aà]n\s*giao\s*d[iị]ch|d[uự]\s*[aá]n|ph[aâ]n\s*l[oô]|t[aá]ch\s*th[uử]a"
+    r"|tr[aắ]c\s*nghi[eệ]m|c[aâ]u\s*h[oỏ]i\s*thi|[dđ][eề]\s*thi|[dđ][aá]p\s*[aá]n"
+    r"|b[aả]ng\s*gi[aá]\s*[dđ][aấ]t|gi[aá]\s*[dđ][aấ]t|[dđ][iị]nh\s*gi[aá]|thu\s*h[oồ]i"
+    r"|ph[aá]p\s*lu[aậ]t|ph[aá]p\s*l[yý]|quy\s*[dđ][iị]nh|v[aă]n\s*b[aả]n"
+    r"|t[oổ]\s*ch[uứ]c|c[aá]\s*nh[aâ]n|doanh\s*nghi[eệ]p|ng[uườ]i\s*n[uướ]c\s*ngo[aà]i"
+    r"|th[uừ]a\s*k[eế]|di\s*ch[uú]c|t[aặ]ng\s*cho|mua\s*b[aá]n"
+    r"|ban\s*h[aà]nh|[aá]p\s*d[uụ]ng|th[oờ]i\s*gian|hi[eệ]u\s*l[uực]|th[oờ]i\s*h[aạ]n"
+    r"|th[uủ]\s*t[uục]|h[oồ]\s*s[oơ]|tr[aá]ch\s*nhi[eệ]m|ngh[iĩ]a\s*v[uụ]"
+    r"|LKDBDS|LNO|LDD|LDS|LDT|LXD|LCRT|LTHUE"
+    r"|[dđ][oộ]ng\s*s[aả]n|t[aà]i\s*s[aả]n)",
+    re.IGNORECASE,
+)
+
+_QA_OPTION_PATTERN = re.compile(
+    r'\b([A-ZĐ])[\.\)]\s+(?:\S)',
+    re.IGNORECASE,
+)
+
+_FOLLOWUP_REF_PATTERNS = re.compile(
+    r"\b("
+    r"nó|đó|này|kia|ấy|như vậy|vậy|trên|dưới|tiếp theo|còn lại|thế còn|"
+    r"ý trước|nội dung trên|quy định này|trường hợp này|trường hợp đó|"
+    r"họ|ông ấy|bà ấy|việc đó|điều đó"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_EMOJI_PATTERN = re.compile(
+    r'[\U0001F600-\U0001F64F'
+    r'\U0001F300-\U0001F5FF'
+    r'\U0001F680-\U0001F6FF'
+    r'\U0001F1E0-\U0001F1FF'
+    r'\U00002702-\U000027B0'
+    r'\U0001F900-\U0001F9FF'
+    r'\U0001FA00-\U0001FA6F'
+    r'\U0001FA70-\U0001FAFF'
+    r'\U00002600-\U000026FF'
+    r'\U0001F700-\U0001F77F]',
+    re.UNICODE
+)
+_ZERO_WIDTH_PATTERN = re.compile(r'[\u200b\u200c\u200d\u200e\u200f\ufeff\u00ad]')
+_MULTI_WHITESPACE_PATTERN = re.compile(r'\s+')
+_REPEATED_PUNCT_PATTERN = re.compile(r'([.?!,;:])\1+')

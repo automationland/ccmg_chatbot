@@ -34,7 +34,8 @@ class TestEndToEndMCQWithTavily:
     def test_mcq_full_flow_extract_classify_retrieve(self):
         """Test extract → classify → retrieve nodes for MCQ."""
         # Setup mocks - minimal to avoid hitting actual services
-        from app.agents.graph import extract_query, _build_classify_query, retrieve_rag_and_web_context
+        from app.agents.nodes import _build_classify_query, retrieve_rag_and_web_context
+        from app.agents.nodes.extract_query import extract_query
 
         state = {
             "messages": [HumanMessage(content="Luật Nhà ở 2023 định nghĩa 'Nhà ở' như thế nào?\nA.Công trình xây dựng...")],
@@ -70,7 +71,7 @@ class TestEndToEndMCQWithTavily:
         # All nodes should complete without error
         assert True
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_mcq_tavily_response_mapping(self, mock_web_service):
         """Verify Tavily response maps correctly to state."""
         mock_web_service_obj = MagicMock()
@@ -84,7 +85,7 @@ class TestEndToEndMCQWithTavily:
         }
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context
+        from app.agents.nodes import retrieve_rag_and_web_context
 
         state = make_state(query_type="mcq")
 
@@ -101,7 +102,7 @@ class TestEndToEndMCQWithTavily:
             assert "index" in ref
             assert "link" in ref
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_tavily_answer_and_results_included_in_blocks(self, mock_web_service):
         """Verify Tavily answer and result content both included in web_blocks."""
         mock_web_service_obj = MagicMock()
@@ -123,7 +124,7 @@ class TestEndToEndMCQWithTavily:
         }
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context
+        from app.agents.nodes import retrieve_rag_and_web_context
 
         state = make_state()
         result = retrieve_rag_and_web_context(state)
@@ -139,7 +140,7 @@ class TestEndToEndMCQWithTavily:
 class TestEndToEndLookupWithWeb:
     """Test full lookup flow with web context."""
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_lookup_query_with_tavily(self, mock_web_service):
         """Lookup queries should include web context from Tavily."""
         mock_web_service_obj = MagicMock()
@@ -152,7 +153,7 @@ class TestEndToEndLookupWithWeb:
         }
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context
+        from app.agents.nodes import retrieve_rag_and_web_context
 
         state = make_state(
             query="Điều 2 Luật Nhà ở 2023 định nghĩa gì?",
@@ -171,7 +172,7 @@ class TestEndToEndConceptWithFollowup:
 
     def test_concept_query_followup_detection(self):
         """Follow-up references should be detected in concept queries."""
-        from app.agents.graph import _FOLLOWUP_REF_PATTERNS
+        from app.agents.helpers.patterns import _FOLLOWUP_REF_PATTERNS
 
         # Test follow-up references
         followup_query = "Nó được định nghĩa cách nào?"
@@ -188,7 +189,7 @@ class TestEndToEndConceptWithFollowup:
 class TestWebBlocksCapping:
     """Test that web blocks are capped at limits."""
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_web_blocks_capped_at_max(self, mock_web_service):
         """Web blocks should be capped at WEB_MAX_TEXT_BLOCKS (8)."""
         # Create response with 10 results
@@ -209,7 +210,8 @@ class TestWebBlocksCapping:
         }
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context, WEB_MAX_TEXT_BLOCKS
+        from app.agents.nodes import retrieve_rag_and_web_context
+        from app.agents.helpers.constants import WEB_MAX_TEXT_BLOCKS
 
         state = make_state()
         result = retrieve_rag_and_web_context(state)
@@ -217,7 +219,7 @@ class TestWebBlocksCapping:
         # Should have answer + at most WEB_MAX_TEXT_BLOCKS-1 content blocks
         assert len(result["web_text_blocks"]) <= WEB_MAX_TEXT_BLOCKS
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_web_blocks_truncated_to_char_limit(self, mock_web_service):
         """SerpAPI blocks should be truncated to WEB_MAX_BLOCK_CHARS (600), Tavily blocks are not."""
         long_content = "a" * 1000  # Longer than limit
@@ -238,7 +240,8 @@ class TestWebBlocksCapping:
         }
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context, WEB_MAX_BLOCK_CHARS
+        from app.agents.nodes import retrieve_rag_and_web_context
+        from app.agents.helpers.constants import WEB_MAX_BLOCK_CHARS
 
         state = make_state()
         result = retrieve_rag_and_web_context(state)
@@ -254,14 +257,14 @@ class TestWebBlocksCapping:
 class TestWebSearchFallback:
     """Test fallback behavior when web search fails."""
 
-    @patch("app.agents.graph.get_web_search_service")
+    @patch("app.agents.nodes.retrieve.get_web_search_service")
     def test_web_search_error_graceful_fallback(self, mock_web_service):
         """Web search errors should not crash the flow."""
         mock_web_service_obj = MagicMock()
         mock_web_service_obj.search_context.side_effect = Exception("API Error")
         mock_web_service.return_value = mock_web_service_obj
 
-        from app.agents.graph import retrieve_rag_and_web_context
+        from app.agents.nodes import retrieve_rag_and_web_context
 
         state = make_state()
 
@@ -282,7 +285,7 @@ class TestResponseSanitization:
 
     def test_sanitize_web_source_phrasing(self):
         """Web source phrasing should be removed from answer."""
-        from app.agents.graph import _sanitize_web_source_phrasing
+        from app.agents.helpers.sanitize import _sanitize_web_source_phrasing
 
         # Test various phrasings that should be removed
         answer_with_web_ref = "Dựa trên thông tin tham khảo từ web, luật định nghĩa..."
@@ -297,7 +300,7 @@ class TestResponseSanitization:
 
     def test_postprocess_removes_urls(self):
         """URLs should be removed from generated answer."""
-        from app.agents.graph import _postprocess_generated_answer
+        from app.agents.helpers.sanitize import _postprocess_generated_answer
 
         answer = "Xem tại https://example.com/law hoặc https://gov.vn/law để biết thêm."
         processed = _postprocess_generated_answer(answer, "concept")
@@ -309,7 +312,7 @@ class TestResponseSanitization:
 
     def test_postprocess_removes_markdown_links(self):
         """Markdown links should be reduced to text only."""
-        from app.agents.graph import _postprocess_generated_answer
+        from app.agents.helpers.sanitize import _postprocess_generated_answer
 
         answer = "Xem [Luật Nhà ở](https://example.com/law) để biết thêm."
         processed = _postprocess_generated_answer(answer, "concept")

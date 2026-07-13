@@ -54,7 +54,8 @@ async def rewrite_query_analyzer(
         messages.append({"role": "user", "content": query})
 
         # Call rewrite logic directly
-        from app.agents.graph import _build_rewrite_query, _build_history_context
+        from app.agents.nodes import _build_rewrite_query
+        from app.agents.helpers.history import _build_history_context
 
         rewrite_func = _build_rewrite_query(agent.llm)
 

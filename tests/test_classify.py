@@ -3,7 +3,8 @@
 import pytest
 from unittest.mock import MagicMock
 
-from app.agents.graph import _build_classify_query, CCMGState
+from app.agents.state import CCMGState
+from app.agents.nodes import _build_classify_query
 
 
 def _make_state(query: str, messages: list | None = None) -> CCMGState:

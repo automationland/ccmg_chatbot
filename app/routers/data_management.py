@@ -9,11 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 
 from app.schemas.data import (
     ChunkLawResponse, IngestLawResponse,
-    IngestChunkFileResponse, LawDocumentForm, UploadedLawsResponse,
+    IngestChunkFileResponse, IngestQACsvResponse,
+    LawDocumentForm, UploadedLawsResponse,
 )
-from app.dependencies import get_law_ingest_service, get_qdrant
+from app.dependencies import get_law_ingest_service, get_qdrant, get_qdrant_qa_service
 from app.services.law_ingest_service import LawIngestionService
 from app.services.qdrant_service import QdrantManager
+from app.services.qdrant_qa_service import QdrantQAService
 from app.config.settings import get_settings
 from app.core.logger import logger
 
@@ -187,6 +189,49 @@ async def ingest_chunk_file(
         raise HTTPException(status_code=400, detail="Invalid JSON file")
     except Exception as e:
         logger.error(f"Error ingesting chunk file: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/ingest-qa-csv", response_model=IngestQACsvResponse)
+async def ingest_qa_csv(
+    file: UploadFile = File(..., description="QA CSV file with 'Câu Hỏi' column"),
+    svc: QdrantQAService = Depends(get_qdrant_qa_service),
+) -> IngestQACsvResponse:
+    """Upload a QA CSV file -> embed 'Câu Hỏi' column -> index into Qdrant QA collection."""
+    if not file.filename.endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only .csv files are supported")
+
+    tmp_path: Optional[str] = None
+    try:
+        content = await file.read()
+        tmp_path = _save_temp_file(file, content)
+        svc.index_csv(tmp_path)
+        info = svc.client.get_collection(svc.collection_name)
+        return IngestQACsvResponse(
+            status="success",
+            filename=file.filename,
+            collection=svc.collection_name,
+            rows_indexed=info.points_count,
+        )
+    except Exception as e:
+        logger.error(f"Error ingesting QA CSV: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if tmp_path:
+            _remove_temp_file(tmp_path)
+
+
+@router.delete("/reset-qa-collection")
+async def reset_qa_collection(
+    svc: QdrantQAService = Depends(get_qdrant_qa_service),
+):
+    """Drop and recreate the QA collection."""
+    try:
+        svc.client.delete_collection(collection_name=svc.collection_name)
+        svc._ensure_collection()
+        return {"status": "success", "collection": svc.collection_name}
+    except Exception as e:
+        logger.error(f"Error resetting QA collection: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

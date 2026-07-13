@@ -58,7 +58,7 @@ htmlcov/
 
 # data/
 data/processed/
-data/raw/ 
+data/raw/
 # /tests
 
 # examples/
@@ -75,3 +75,10 @@ data/eval_results/
 
 app/debug.py
 app/scripts 
+
+#else
+/cv
+
+#coding agent 
+.claude
+.opencode

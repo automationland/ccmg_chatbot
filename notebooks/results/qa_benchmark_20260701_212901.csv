@@ -1,0 +1,6 @@
+﻿stt,correct_answer,pipeline_output,match,qdrant_score,latency_extracter_ms,latency_search_ms,latency_combiner_ms,total_latency_ms,error,question,clean_question
+1,A,A,True,1.0,6613.6,16018.0,14591.2,37222.9,,"Luật Nhà ở 2023 (Luật số 27/2023/QH15) định nghĩa ""Nhà ở"" như thế","Luật Nhà ở 2023 (Luật số 27/2023/QH15) định nghĩa ""Nhà ở"" như thế"
+2,A,A,True,1.0000001,4721.7,7596.7,3976.3,16294.7,,"Khái niệm ""Nhà ở có mục đích sử dụng hỗn hợp"" theo Điều 3 Luật Nhà ở 2023 là gì?","Khái niệm ""Nhà ở có mục đích sử dụng hỗn hợp"" theo Điều 3 Luật Nhà ở 2023 là gì?"
+3,C,ERR,False,,4109.5,0.0,0.0,11619.1,_ssl.c:983: The handshake operation timed out,"Định nghĩa ""Nhà chung cư"" theo Điều 3 Luật Nhà ở 2023 bao gồm đặc điểm nào?","Định nghĩa ""Nhà chung cư"" theo Điều 3 Luật Nhà ở 2023 bao gồm đặc điểm nào?"
+4,D,D,True,1.0000001,9239.9,1796.4,8057.9,19094.2,,"""Nhà ở hình thành trong tương lai"" theo Điều 3 Luật Nhà ở 2023 là nhà ở:","""Nhà ở hình thành trong tương lai"" theo Điều 3 Luật Nhà ở 2023 là nhà ở:"
+5,C,C,True,1.0000001,2860.6,6748.0,2961.8,12570.4,,Việc công nhận quyền sở hữu nhà ở được Nhà nước thực hiện thông qua hình thức nào theo Luật Nhà ở 2023?,Việc công nhận quyền sở hữu nhà ở được Nhà nước thực hiện thông qua hình thức nào theo Luật Nhà ở 2023?
