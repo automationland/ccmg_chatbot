@@ -259,13 +259,14 @@ st.sidebar.title("⚖️ CCMG Legal Portal")
 st.sidebar.markdown("---")
 page = st.sidebar.radio(
     "Navigation",
-    ["Data Management", "Search Documents", "Search Comparison", "Tool Analyzer", "Chat Assistant"],
+    ["Data Management", "Search Documents", "Search Comparison", "Tool Analyzer", "Chat Assistant", "Land Price Search"],
     format_func=lambda x: {
         "Data Management": "📊 Data Management",
         "Search Documents": "🔎 Search Documents",
         "Search Comparison": "⚖️ Search Comparison",
         "Tool Analyzer": "🔧 Tool Analyzer",
-        "Chat Assistant": "💬 Chat Assistant"
+        "Chat Assistant": "💬 Chat Assistant",
+        "Land Price Search": "🏠 Land Price Search",
     }[x]
 )
 st.sidebar.markdown("---")
@@ -1262,3 +1263,126 @@ elif page == "Data Management":
                     st.error(f"Failed to fetch stats [HTTP {response.status_code}]: {response.text}")
             except requests.exceptions.RequestException as e:
                  st.error(f"Failed to connect to backend: {e}")
+
+# ==========================================
+# Page: Land Price Search
+# ==========================================
+elif page == "Land Price Search":
+    st.header("🏠 Tra cứu Giá Đất")
+    st.markdown("Tra cứu giá đất theo Nghị quyết 87/2025/NQ-HĐND (TP HCM, Bình Dương, Bà Rịa - Vũng Tàu)")
+
+    land_type = st.radio(
+        "Loại đất",
+        options=["Đất ở", "Thương mại Dịch vụ", "Sản xuất Kinh doanh"],
+        horizontal=True,
+        help="Chọn loại đất cần tra cứu giá",
+    )
+
+    @st.cache_data(ttl=60)
+    def _fetch(endpoint: str, params: Optional[dict] = None) -> list:
+        try:
+            r = requests.get(f"{API_URL}{endpoint}", params=params or {}, timeout=15)
+            return r.json() if r.status_code == 200 else []
+        except requests.exceptions.RequestException:
+            return []
+
+    EMPTY = "—"
+
+    provinces = _fetch("/land-price/distinct/provinces")
+
+    sel_province = st.selectbox("Tỉnh/Thành phố", options=[EMPTY] + provinces)
+
+    wards = _fetch("/land-price/distinct/wards", {"province": sel_province} if sel_province != EMPTY else None)
+    sel_ward = st.selectbox("Phường/Xã", options=[EMPTY] + wards)
+
+    streets = _fetch("/land-price/distinct/streets", {
+        "province": sel_province, "ward": sel_ward
+    } if sel_province != EMPTY or sel_ward != EMPTY else None,)
+    sel_street = st.selectbox("Tên đường", options=[EMPTY] + streets)
+
+    segments = _fetch("/land-price/distinct/segments", {
+        "province": sel_province, "ward": sel_ward, "street_name": sel_street,
+    } if sel_province != EMPTY or sel_ward != EMPTY or sel_street != EMPTY else None)
+    sel_segment = st.selectbox("Đoạn đường", options=[EMPTY] + segments)
+
+    search_clicked = st.button("🔍 Tra cứu giá", type="primary")
+
+    if search_clicked:
+        params: dict = {"limit": 20}
+        if sel_province != EMPTY:
+            params["province"] = sel_province
+        if sel_ward != EMPTY:
+            params["ward"] = sel_ward
+        if sel_street != EMPTY:
+            params["street_name"] = sel_street
+        if sel_segment != EMPTY:
+            if " - " in sel_segment:
+                parts = sel_segment.split(" - ", 1)
+                params["segment_from"] = parts[0]
+                params["segment_to"] = parts[1]
+            elif sel_segment == "TRỌN ĐƯỜNG":
+                pass  # is_entire_street handled by having no segment filters
+            else:
+                params["segment_from"] = sel_segment
+
+        with st.spinner("Đang tra cứu..."):
+            try:
+                resp = requests.get(f"{API_URL}/land-price/records", params=params, timeout=30)
+                if resp.status_code == 200:
+                    records = resp.json()
+                else:
+                    st.error(f"Lỗi API [{resp.status_code}]: {resp.text}")
+                    st.stop()
+            except requests.exceptions.RequestException as e:
+                st.error(f"Lỗi kết nối: {e}")
+                st.stop()
+
+        if not records:
+            st.info("Không tìm thấy kết quả phù hợp.")
+        else:
+            price_key = {"Đất ở": "residential", "Thương mại Dịch vụ": "commercial_service", "Sản xuất Kinh doanh": "non_agricultural_business"}[land_type]
+
+            rows = []
+            for rec in records:
+                wr = rec["ward_region"]
+                si = rec["street_info"]
+                pi = rec["price_info"]
+                segment_str = ""
+                if si.get("segment_from") or si.get("segment_to"):
+                    segment_str = f"{si.get('segment_from', '')} - {si.get('segment_to', '')}"
+                elif si.get("is_entire_street"):
+                    segment_str = "TRỌN ĐƯỜNG"
+                val = pi.get(price_key)
+                val_str = f"{val:,}" if val is not None else "—"
+                parcel = f"Thửa {si['parcel_number']}" if si.get("parcel_number") else ""
+                if si.get("map_sheet_number"):
+                    parcel += f" (TBĐ {si['map_sheet_number']})"
+                rows.append({
+                    "Phường": wr["ward"],
+                    "Đường": si["street_name"],
+                    "Đoạn đường": segment_str,
+                    "Thửa đất": parcel,
+                    f"Giá (1.000 đ/m²)": val_str,
+                    "_id": rec["id"],
+                })
+
+            st.success(f"Tìm thấy {len(records)} kết quả")
+            st.dataframe(rows, use_container_width=True, hide_index=True)
+
+            if len(rows) > 1:
+                sel_id = st.selectbox(
+                    "Chọn để xem chi tiết",
+                    options=[r["_id"] for r in rows],
+                    format_func=lambda x: f"{next(r for r in rows if r['_id'] == x)['Phường']} — {next(r for r in rows if r['_id'] == x)['Đường']}",
+                )
+            else:
+                sel_id = rows[0]["_id"]
+
+            rec = next(r for r in records if r["id"] == sel_id)
+            pi = rec["price_info"]
+            val = pi.get(price_key)
+            if val is not None:
+                st.success(f"**Giá {land_type.lower()}:** **{val:,}** 1.000 đồng/m²")
+            else:
+                st.warning(f"Loại đất '{land_type}' không có giá cho vị trí này.")
+            st.caption(f"Nghị quyết: {rec['metadata']['resolution_number']} | Hiệu lực: {rec['metadata']['effective_date']}")

@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     mongodb_timeout_ms: int = 5000
     mongodb_qa_collection: str = "qa_collection"
     mongodb_query_log_collection: str = "query_log"
+    mongodb_land_price_collection: str = "land_prices"
 
     # QA Search
     qdrant_qa_collection: str = "ccmg_qa"

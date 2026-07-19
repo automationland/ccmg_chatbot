@@ -19,6 +19,7 @@ from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.services.search_service import SearchService, get_search_service
 from app.repositories.chat_history_repo import ChatHistoryRepository
 from app.repositories.qa_repository import QAMongoRepository
+from app.repositories.land_price_repository import LandPriceRepository
 
 @lru_cache()
 def get_rag_service() -> RAGService:
@@ -75,5 +76,18 @@ def get_qa_mongo_repository() -> "QAMongoRepository":
         mongo_url=s.mongodb_url,
         database_name=s.mongodb_database,
         collection_name=s.mongodb_qa_collection,
+        timeout_ms=s.mongodb_timeout_ms,
+    )
+
+
+@lru_cache()
+def get_land_price_repository() -> LandPriceRepository:
+    """Singleton LandPriceRepository for land price records."""
+    from app.config.settings import get_settings
+    s = get_settings()
+    return LandPriceRepository(
+        mongo_url=s.mongodb_url,
+        database_name=s.mongodb_database,
+        collection_name=s.mongodb_land_price_collection,
         timeout_ms=s.mongodb_timeout_ms,
     )
