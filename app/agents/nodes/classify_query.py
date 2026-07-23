@@ -1,5 +1,7 @@
 import logging
 import re
+import unicodedata
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 
@@ -9,11 +11,19 @@ from app.agents.helpers.patterns import (
     _LEGAL_KEYWORDS,
     _QA_OPTION_PATTERN,
     _FOLLOWUP_REF_PATTERNS,
+    _FINANCIAL_CALC_PATTERNS,
+    _MATERIAL_CALC_PATTERNS,
 )
 from app.agents.helpers.retrieval import _extract_law_id
 from app.agents.helpers.llm_utils import _log_llm_usage
 
 logger = logging.getLogger(__name__)
+
+
+def _fold_for_intent(text: str) -> str:
+    normalized = unicodedata.normalize("NFD", text or "")
+    without_marks = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+    return without_marks.replace("đ", "d").replace("Đ", "D").lower()
 
 _CLASSIFY_PROMPT = (
     "Bạn là bộ phân loại intent cho chatbot ôn thi Chứng chỉ Hành nghề Môi giới BĐS (CCMG).\n"
@@ -33,6 +43,7 @@ def _build_classify_query(llm: BaseChatModel):
         """Cascaded classifier: regex for clear patterns, LLM for ambiguous queries."""
         query = state["query"]
         query_stripped = query.strip()
+        query_folded = _fold_for_intent(query_stripped)
 
         # ── Tầng 1: Regex — greeting ─────────────────────────────────────
         if len(query_stripped) < 50 and _GREETING_PATTERNS.search(query_stripped):
@@ -54,6 +65,14 @@ def _build_classify_query(llm: BaseChatModel):
                 f"| query='{query[:80]}'"
             )
             return {"query_type": "qa", "search_params": {}}
+
+        if _MATERIAL_CALC_PATTERNS.search(query_folded):
+            logger.info(f"[classify:regex] type=calculation tool=estimate_materials | query='{query[:80]}'")
+            return {"query_type": "calculation", "search_params": {"tool": "estimate_materials"}}
+
+        if _FINANCIAL_CALC_PATTERNS.search(query_folded):
+            logger.info(f"[classify:regex] type=calculation tool=calculate_bank_interest | query='{query[:80]}'")
+            return {"query_type": "calculation", "search_params": {"tool": "calculate_bank_interest"}}
 
         # ── Tầng 1: Regex — lookup (Điều/Khoản/Điểm) ────────────────────
         lookup_match = re.search(r'[Đđ]iều\s+(\d+)', query, re.IGNORECASE)

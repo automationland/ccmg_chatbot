@@ -8,6 +8,7 @@ from app.agents.nodes.finalize import finalize
 from app.agents.nodes.qa_convert import _build_qa_convert_query
 from app.agents.nodes.qa_search import qa_search
 from app.agents.nodes.qa_format import qa_format_result
+from app.agents.nodes.calculation_tools import execute_calculation_tool
 
 __all__ = [
     "extract_query",
@@ -22,4 +23,5 @@ __all__ = [
     "_build_qa_convert_query",
     "qa_search",
     "qa_format_result",
+    "execute_calculation_tool",
 ]

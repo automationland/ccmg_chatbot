@@ -7,7 +7,7 @@ from app.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
-def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_greeting", "generate_general_chat", "qa_convert_query"]:
+def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_greeting", "generate_general_chat", "qa_convert_query", "execute_calculation_tool"]:
     query_type = state.get("query_type", "")
     if query_type == "greeting":
         target = "generate_greeting"
@@ -15,6 +15,8 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
         target = "generate_general_chat"
     elif query_type == "qa":
         target = "qa_convert_query"
+    elif query_type == "calculation":
+        target = "execute_calculation_tool"
     else:
         target = "retrieve"
     logger.info(f"[route] classify → {target}")

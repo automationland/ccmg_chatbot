@@ -27,6 +27,7 @@ from app.agents.nodes import (
     _build_qa_convert_query,
     qa_search,
     qa_format_result,
+    execute_calculation_tool,
 )
 from app.agents.edges import route_after_classify, route_after_grading, route_after_qa_search
 
@@ -49,6 +50,7 @@ def build_ccmg_graph(llm, checkpointer=None):
     graph.add_node("qa_convert_query", _build_qa_convert_query(llm))
     graph.add_node("qa_search", qa_search)
     graph.add_node("qa_format_result", qa_format_result)
+    graph.add_node("execute_calculation_tool", execute_calculation_tool)
 
     graph.add_edge(START, "extract_query")
     graph.add_edge("extract_query", "classify_query")
@@ -62,6 +64,7 @@ def build_ccmg_graph(llm, checkpointer=None):
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
     graph.add_edge("generate_general_chat", "finalize")
+    graph.add_edge("execute_calculation_tool", "finalize")
     graph.add_edge("finalize", END)
 
     compiled = graph.compile(checkpointer=checkpointer)
