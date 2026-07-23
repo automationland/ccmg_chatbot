@@ -113,6 +113,19 @@ _FOLLOWUP_REF_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_FINANCIAL_CALC_PATTERNS = re.compile(
+    r"(?:lai\s*suat|khoan\s*vay|tien\s*lai|tra\s*gop|du\s*no|ngan\s*hang"
+    r"|vay\s+\d|\d+(?:[\.,]\d+)?\s*(?:ty|ti|trieu)\b)",
+    re.IGNORECASE,
+)
+
+_MATERIAL_CALC_PATTERNS = re.compile(
+    r"(?:du\s*tru\s*vat\s*tu|vat\s*tu|bao\s*nhieu\s*(?:vien\s*)?gach"
+    r"|lat\s*gach|gach\s*\d{2,3}\s*[x×]\s*\d{2,3}|son\s*tuong"
+    r"|dien\s*tich\s*(?:phong|san|tuong)|phong\s+\d+(?:[\.,]\d+)?\s*m?\s*[x×])",
+    re.IGNORECASE,
+)
+
 _EMOJI_PATTERN = re.compile(
     r'[\U0001F600-\U0001F64F'
     r'\U0001F300-\U0001F5FF'
