@@ -17,6 +17,7 @@ from app.services.chat_history_service import ChatHistoryService
 from app.services.qdrant_service import QdrantManager
 from app.services.qdrant_qa_service import QdrantQAService, get_qa_service
 from app.services.search_service import SearchService, get_search_service
+from app.services.land_price_service import LandPriceService
 from app.repositories.chat_history_repo import ChatHistoryRepository
 from app.repositories.qa_repository import QAMongoRepository
 from app.repositories.land_price_repository import LandPriceRepository
@@ -78,6 +79,12 @@ def get_qa_mongo_repository() -> "QAMongoRepository":
         collection_name=s.mongodb_qa_collection,
         timeout_ms=s.mongodb_timeout_ms,
     )
+
+
+@lru_cache()
+def get_land_price_service() -> LandPriceService:
+    """Singleton LandPriceService for land price lookups."""
+    return LandPriceService()
 
 
 @lru_cache()

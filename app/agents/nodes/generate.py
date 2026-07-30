@@ -7,11 +7,53 @@ from langchain_core.language_models import BaseChatModel
 from app.schemas.qa import QAAnswer, QAData, QAMetadata, QARecord
 from app.agents.state import CCMGState
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
+from app.agents.tools.land_price_tool import lookup_land_price
 from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
 from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
 
 logger = logging.getLogger(__name__)
+
+
+_LAND_PRICE_GENERATE_PROMPT = (
+    "Bạn là trợ lý tra cứu giá đất. Trả lời câu hỏi của người dùng dựa trên kết quả từ công cụ lookup_land_price.\n\n"
+    "QUY TẮC:\n"
+    "- Chỉ gọi lookup_land_price với các tham số bạn trích xuất được từ câu hỏi.\n"
+    "- Nếu thiếu thông tin (vd: không rõ phường/xã), hãy hỏi người dùng bổ sung.\n"
+    "- Kết quả trả về có đơn vị 1.000 đồng/m². Trình bày dễ đọc.\n"
+    "- Nếu công cụ trả về nhiều kết quả, liệt kê tất cả.\n\n"
+    "Câu hỏi: {query}"
+)
+
+
+def _handle_land_price(query: str, llm: BaseChatModel) -> dict:
+    logger.info(f"[land_price] tool-calling generate | query='{query[:100]}'")
+    llm_with_tools = llm.bind_tools([lookup_land_price])
+
+    messages = [
+        {"role": "system", "content": CCMG_SYSTEM_PROMPT},
+        {"role": "user", "content": _LAND_PRICE_GENERATE_PROMPT.format(query=query)},
+    ]
+    response = llm_with_tools.invoke(messages)
+
+    tool_calls = getattr(response, "tool_calls", None)
+    if not tool_calls:
+        content = response.content if isinstance(response.content, str) else str(response.content)
+        return {"generation": content}
+
+    messages.append(response)
+    for tc in tool_calls:
+        result = lookup_land_price.invoke(tc["args"])
+        messages.append({
+            "role": "tool",
+            "tool_call_id": tc["id"],
+            "name": tc["name"],
+            "content": result,
+        })
+
+    final = llm_with_tools.invoke(messages)
+    content = final.content if isinstance(final.content, str) else str(final.content)
+    return {"generation": content}
 
 
 def _parse_markdown_to_qa_answer(text: str) -> QAAnswer:
@@ -154,6 +196,9 @@ def _build_generate(llm: BaseChatModel):
         """LLM generates the answer using RAG context + web context."""
         query = state["query"]
         query_type = state.get("query_type", "concept")
+
+        if query_type == "land_price":
+            return _handle_land_price(query, llm)
 
         if query_type == "qa":
             qa_query = state.get("qa_query_v2")

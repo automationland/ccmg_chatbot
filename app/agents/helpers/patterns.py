@@ -126,6 +126,13 @@ _MATERIAL_CALC_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_LAND_PRICE_PATTERNS = re.compile(
+    r"(?:bảng\s*giá\s*đất|giá\s*đất|tra\s*cứu\s*giá"
+    r"|đất\s*ở|thương\s*mại\s*dịch\s*vụ|sản\s*xuất\s*kinh\s*doanh"
+    r"|đoạn\s*đường|phường|xã|khu\s*vực\s*[iv]+)",
+    re.IGNORECASE,
+)
+
 _EMOJI_PATTERN = re.compile(
     r'[\U0001F600-\U0001F64F'
     r'\U0001F300-\U0001F5FF'
