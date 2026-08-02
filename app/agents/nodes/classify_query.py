@@ -13,6 +13,7 @@ from app.agents.helpers.patterns import (
     _FOLLOWUP_REF_PATTERNS,
     _FINANCIAL_CALC_PATTERNS,
     _MATERIAL_CALC_PATTERNS,
+    _LAND_PRICE_PATTERNS,
 )
 from app.agents.helpers.retrieval import _extract_law_id
 from app.agents.helpers.llm_utils import _log_llm_usage
@@ -90,6 +91,11 @@ def _build_classify_query(llm: BaseChatModel):
                 params["point_letter"] = point_match.group(1).lower()
             logger.info(f"[classify:regex] type=lookup | params={params} | query='{query[:80]}'")
             return {"query_type": "lookup", "search_params": params}
+
+        # ── Tầng 1: Regex — land price ──────────────────────────────────
+        if _LAND_PRICE_PATTERNS.search(query_stripped):
+            logger.info(f"[classify:regex] type=land_price | query='{query[:80]}'")
+            return {"query_type": "land_price", "search_params": {"tool": "lookup_land_price"}}
 
         # ── Tầng 1: Regex — legal keywords → fast concept ────────────────
         has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))
