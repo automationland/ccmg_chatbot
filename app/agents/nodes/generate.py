@@ -210,6 +210,22 @@ def _build_qa_record(state: CCMGState, qa_answer: QAAnswer) -> QARecord | None:
     )
 
 
+def _previous_turn_block(state: CCMGState) -> str:
+    """Lượt hỏi–đáp ngay trước, chỉ cho câu nối tiếp (giữ prompt ngắn cho câu độc lập)."""
+    if not state.get("is_followup"):
+        return ""
+    _, history = _build_history_context(state.get("messages", []), "")
+    if history and history[-1][0] == "user":
+        history = history[:-1]  # câu hỏi hiện tại
+    previous = history[-2:]
+    if not previous:
+        return ""
+    lines = "\n".join(
+        f"{'Học viên' if role == 'user' else 'Trợ lý'}: {content[:1200]}" for role, content in previous
+    )
+    return f"Ngữ cảnh hội thoại trước (để hiểu câu hỏi nối tiếp, không trích làm căn cứ):\n{lines}\n\n"
+
+
 def _build_generate(llm: BaseChatModel):
     def generate(state: CCMGState) -> dict:
         """LLM generates the answer using RAG context + web context."""
@@ -349,6 +365,7 @@ def _build_generate(llm: BaseChatModel):
             "10) Không sao chép dài điều luật; không nhắc lại cùng một nội dung ở nhiều chỗ.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
+            f"{_previous_turn_block(state)}"
             f"---\nCâu hỏi của học viên: {query}"
         )
         if weak_context:

@@ -232,3 +232,28 @@ class TestHistoryRecall:
         answer = answer_history_recall(state)["generation"]
         assert "Quyền và nghĩa vụ của người môi giới BĐS?" in answer
         assert "Nãy tôi hỏi gì" not in answer
+
+
+class TestFollowupContext:
+    _HISTORY = [
+        {"role": "user", "content": "Người môi giới bất động sản có những quyền gì?"},
+        {"role": "assistant", "content": "Có 6 quyền: 1. ... 2. Yêu cầu cung cấp hồ sơ ..."},
+    ]
+
+    @pytest.mark.parametrize("query", ["Còn nghĩa vụ thì sao?", "Giải thích rõ hơn ý thứ 2"])
+    def test_followup_with_history_is_concept_followup(self, query):
+        llm = MagicMock()
+        messages = self._HISTORY + [{"role": "user", "content": query}]
+        result = _build_classify_query(llm)({**_make_state(query), "messages": messages})
+        assert result["query_type"] == "concept"
+        assert result["is_followup"] is True
+        llm.invoke.assert_not_called()
+
+    def test_previous_turn_only_for_followups(self):
+        from app.agents.nodes.generate import _previous_turn_block
+        messages = self._HISTORY + [{"role": "user", "content": "Giải thích rõ hơn ý thứ 2"}]
+        block = _previous_turn_block({"is_followup": True, "messages": messages})
+        assert "Người môi giới bất động sản có những quyền gì?" in block
+        assert "Yêu cầu cung cấp hồ sơ" in block
+        assert "Giải thích rõ hơn ý thứ 2" not in block
+        assert _previous_turn_block({"is_followup": False, "messages": messages}) == ""
