@@ -26,6 +26,7 @@ from app.agents.nodes import (
     _build_generate,
     _build_generate_greeting,
     generate_general_chat,
+    answer_history_recall,
     finalize,
     _build_qa_convert_query,
     qa_search,
@@ -61,6 +62,7 @@ def build_ccmg_graph(llm, checkpointer=None):
     graph.add_node("generate", _build_generate(generate_llm))
     graph.add_node("generate_greeting", _build_generate_greeting(llm))
     graph.add_node("generate_general_chat", generate_general_chat)
+    graph.add_node("answer_history_recall", answer_history_recall)
     graph.add_node("finalize", finalize)
     graph.add_node("qa_convert_query", _build_qa_convert_query(llm))
     graph.add_node("qa_search", qa_search)
@@ -81,6 +83,7 @@ def build_ccmg_graph(llm, checkpointer=None):
     graph.add_edge("generate", "finalize")
     graph.add_edge("generate_greeting", "finalize")
     graph.add_edge("generate_general_chat", "finalize")
+    graph.add_edge("answer_history_recall", "finalize")
     graph.add_edge("execute_calculation_tool", "finalize")
     graph.add_edge("overview_retrieve", "generate_overview")
     graph.add_edge("generate_overview", "finalize")

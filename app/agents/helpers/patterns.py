@@ -130,6 +130,14 @@ _FOLLOWUP_REF_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# "Nãy tôi hỏi gì", "tôi vừa mới hỏi gì", "câu trước đó" — applied on accent-folded text
+_HISTORY_RECALL_PATTERNS = re.compile(
+    r"(?:\b(?:toi|minh|em|tui)\s+(?:(?:vua|moi|da|nay|luc\s*nay|truoc\s*do)\s+)*hoi"
+    r"\s+(?:gi|cai\s*gi|nhung\s*gi|ve\s*gi|nhung\s*cau\s*nao)"
+    r"|\bcau\s+(?:hoi\s+)?(?:truoc|vua\s*roi|luc\s*nay|nay)\b)",
+    re.IGNORECASE,
+)
+
 _FINANCIAL_CALC_PATTERNS = re.compile(
     # Money amounts alone ("100 triệu", "2 tỷ") are common in legal/tax questions — not a loan signal
     r"(?:lai\s*suat|khoan\s*vay|tien\s*lai|tra\s*gop|du\s*no|tinh\s*lai|lai\s*vay"

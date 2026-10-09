@@ -185,3 +185,50 @@ def _fake_llm_concept():
     llm.invoke.return_value.content = "concept"
     llm.invoke.return_value.usage_metadata = None
     return llm
+
+
+class TestHistoryRecall:
+    @pytest.mark.parametrize("query", [
+        "Nãy tôi hỏi gì",
+        "Ủa tôi vừa mới hỏi gì",
+        "câu trước đó tôi hỏi gì",
+    ])
+    def test_recall_queries_route_to_history_recall(self, query):
+        llm = MagicMock()
+        result = _build_classify_query(llm)(_make_state(query))
+        assert result["query_type"] == "history_recall"
+        llm.invoke.assert_not_called()
+
+    def test_legal_question_is_not_recall(self):
+        result = execute_and_classify("Câu hỏi thi về điều kiện cấp chứng chỉ môi giới là gì?")
+        assert result["query_type"] != "history_recall"
+
+    def test_answer_lists_previous_user_questions(self):
+        from app.agents.nodes import answer_history_recall
+        state = {
+            "query": "Nãy tôi hỏi gì",
+            "messages": [
+                {"role": "user", "content": "Quyền và nghĩa vụ của người môi giới BĐS?"},
+                {"role": "assistant", "content": "..."},
+                {"role": "user", "content": "Nãy tôi hỏi gì"},
+            ],
+        }
+        answer = answer_history_recall(state)["generation"]
+        assert "Quyền và nghĩa vụ của người môi giới BĐS?" in answer
+        assert "Nãy tôi hỏi gì" not in answer
+
+    def test_answer_skips_earlier_recall_questions(self):
+        from app.agents.nodes import answer_history_recall
+        state = {
+            "query": "Ủa tôi vừa mới hỏi gì",
+            "messages": [
+                {"role": "user", "content": "Quyền và nghĩa vụ của người môi giới BĐS?"},
+                {"role": "assistant", "content": "..."},
+                {"role": "user", "content": "Nãy tôi hỏi gì"},
+                {"role": "assistant", "content": "..."},
+                {"role": "user", "content": "Ủa tôi vừa mới hỏi gì"},
+            ],
+        }
+        answer = answer_history_recall(state)["generation"]
+        assert "Quyền và nghĩa vụ của người môi giới BĐS?" in answer
+        assert "Nãy tôi hỏi gì" not in answer

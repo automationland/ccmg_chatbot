@@ -13,6 +13,7 @@ from app.agents.helpers.patterns import (
     _QA_OPTION_PATTERN,
     _QA_BARE_OPTION_PATTERN,
     _FOLLOWUP_REF_PATTERNS,
+    _HISTORY_RECALL_PATTERNS,
     _FINANCIAL_CALC_PATTERNS,
     _MATERIAL_CALC_PATTERNS,
     _LAND_PRICE_PATTERNS,
@@ -96,6 +97,11 @@ def _build_classify_query(llm: BaseChatModel):
         ):
             logger.info(f"[classify:regex] type=greeting | query='{query_stripped}'")
             return {"query_type": "greeting", "search_params": {}}
+
+        # ── Tầng 1: Regex — hỏi lại lịch sử ("nãy tôi hỏi gì") ──────────
+        if len(query_stripped) < 80 and _HISTORY_RECALL_PATTERNS.search(query_folded):
+            logger.info(f"[classify:regex] type=history_recall | query='{query_stripped}'")
+            return {"query_type": "history_recall", "search_params": {}}
 
         # ── Tầng 1: Regex — qa (trắc nghiệm từ bộ đề CCMG) ───────────────────
         qa_matches = (
