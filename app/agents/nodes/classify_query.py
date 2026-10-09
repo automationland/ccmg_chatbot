@@ -11,19 +11,17 @@ from app.agents.helpers.patterns import (
     _LEGAL_KEYWORDS,
     _LAW_PATTERNS,
     _QA_OPTION_PATTERN,
+    _QA_BARE_OPTION_PATTERN,
     _FOLLOWUP_REF_PATTERNS,
     _FINANCIAL_CALC_PATTERNS,
     _MATERIAL_CALC_PATTERNS,
-<<<<<<< Updated upstream
     _LAND_PRICE_PATTERNS,
-=======
     _OVERVIEW_PATTERNS,
     _SPECIFIC_SIGNALS,
     _OVERVIEW_LAW_ID_ALIASES,
     _OVERVIEW_TOPICS,
     _OVERVIEW_DEFAULT_LAWS,
     _OVERVIEW_MAX_LAWS,
->>>>>>> Stashed changes
 )
 from app.agents.helpers.retrieval import _extract_law_id
 from app.agents.helpers.llm_utils import _log_llm_usage
@@ -100,7 +98,10 @@ def _build_classify_query(llm: BaseChatModel):
             return {"query_type": "greeting", "search_params": {}}
 
         # ── Tầng 1: Regex — qa (trắc nghiệm từ bộ đề CCMG) ───────────────────
-        qa_matches = _QA_OPTION_PATTERN.findall(query_stripped)
+        qa_matches = (
+            _QA_OPTION_PATTERN.findall(query_stripped)
+            or _QA_BARE_OPTION_PATTERN.findall(query_stripped)
+        )
         qa_option_count = len(set(qa_matches))
         qa_has_options = qa_option_count >= 3
         qa_has_law_context = bool(_LEGAL_KEYWORDS.search(query_stripped))
@@ -140,18 +141,16 @@ def _build_classify_query(llm: BaseChatModel):
             logger.info(f"[classify:regex] type=lookup | params={params} | query='{query[:80]}'")
             return {"query_type": "lookup", "search_params": params}
 
-<<<<<<< Updated upstream
         # ── Tầng 1: Regex — land price ──────────────────────────────────
         if _LAND_PRICE_PATTERNS.search(query_stripped):
             logger.info(f"[classify:regex] type=land_price | query='{query[:80]}'")
             return {"query_type": "land_price", "search_params": {"tool": "lookup_land_price"}}
-=======
+
         # ── Tầng 1: Regex — overview (tư vấn chung / tổng quan các luật) ──
         if _is_overview_query(query_stripped, query_folded):
             law_ids = _resolve_overview_laws(query_stripped)
             logger.info(f"[classify:regex] type=overview | law_ids={law_ids} | query='{query[:80]}'")
             return {"query_type": "overview", "search_params": {"law_ids": law_ids}}
->>>>>>> Stashed changes
 
         # ── Tầng 1: Regex — legal keywords → fast concept ────────────────
         has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))

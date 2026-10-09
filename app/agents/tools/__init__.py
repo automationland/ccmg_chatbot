@@ -12,14 +12,9 @@ def get_tools_list() -> List:
     Tools:
         - search_law_documents: Tìm kiếm semantic các quy định pháp luật theo chủ đề/từ khóa.
         - lookup_exact_article: Tra cứu chính xác Điều/Khoản/Điểm theo mã luật.
-<<<<<<< Updated upstream
         - calculate_bank_interest: Tính lãi vay ngân hàng.
         - estimate_materials: Dự trù vật tư phòng/sàn/tường.
         - lookup_land_price: Tra cứu giá đất theo Nghị quyết 87/2025/NQ-HĐND.
-=======
-        - calculate_bank_interest: Tính toán số tiền phải trả khi vay ngân hàng.
-        - estimate_materials: Dự trù vật liệu cơ bản cho phòng.
->>>>>>> Stashed changes
     """
     return [
         search_law_documents,
