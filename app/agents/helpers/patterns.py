@@ -117,6 +117,10 @@ _QA_OPTION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Options pasted from exam UIs as "A\nCó, ..." — newlines are collapsed by _sanitize_query,
+# so they arrive as a standalone capital letter: "... không? A Có, ... B Không."
+_QA_BARE_OPTION_PATTERN = re.compile(r'(?<!\S)([A-D])\s+(?=\S)')
+
 _FOLLOWUP_REF_PATTERNS = re.compile(
     r"\b("
     r"nó|đó|này|kia|ấy|như vậy|vậy|trên|dưới|tiếp theo|còn lại|thế còn|"
@@ -127,8 +131,9 @@ _FOLLOWUP_REF_PATTERNS = re.compile(
 )
 
 _FINANCIAL_CALC_PATTERNS = re.compile(
-    r"(?:lai\s*suat|khoan\s*vay|tien\s*lai|tra\s*gop|du\s*no|ngan\s*hang"
-    r"|vay\s+\d|\d+(?:[\.,]\d+)?\s*(?:ty|ti|trieu)\b)",
+    # Money amounts alone ("100 triệu", "2 tỷ") are common in legal/tax questions — not a loan signal
+    r"(?:lai\s*suat|khoan\s*vay|tien\s*lai|tra\s*gop|du\s*no|tinh\s*lai|lai\s*vay"
+    r"|vay\s+\d)",
     re.IGNORECASE,
 )
 
@@ -139,7 +144,6 @@ _MATERIAL_CALC_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-<<<<<<< Updated upstream
 _LAND_PRICE_PATTERNS = re.compile(
     r"(?:bảng\s*giá\s*đất|giá\s*đất|tra\s*cứu\s*giá"
     r"|đất\s*ở|thương\s*mại\s*dịch\s*vụ|sản\s*xuất\s*kinh\s*doanh"
@@ -147,7 +151,6 @@ _LAND_PRICE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-=======
 # Overview intent — applied on accent-folded text (see _fold_for_intent)
 _OVERVIEW_PATTERNS = re.compile(
     r"(?:\btu\s*van\b|tong\s*quan|khai\s*quat|gioi\s*thieu|tim\s*hieu"
@@ -189,7 +192,6 @@ _OVERVIEW_TOPICS: list[tuple[re.Pattern, list[str]]] = [
 _OVERVIEW_DEFAULT_LAWS = ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]
 _OVERVIEW_MAX_LAWS = 6
 
->>>>>>> Stashed changes
 _EMOJI_PATTERN = re.compile(
     r'[\U0001F600-\U0001F64F'
     r'\U0001F300-\U0001F5FF'

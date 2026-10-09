@@ -155,3 +155,33 @@ class TestClassifyCalculationQueries:
         assert result["query_type"] == "calculation"
         assert result["search_params"]["tool"] == "calculate_bank_interest"
         llm.invoke.assert_not_called()
+
+    def test_mcq_with_bare_option_letters_routes_to_qa(self):
+        query = (
+            "Việc phải kê khai nộp thuế theo quy định của pháp luật có áp dụng đối với "
+            "cá nhân kinh doanh BĐS quy mô nhỏ không?\n\nA\n\nCó, mặc dù không phải lập "
+            "doanh nghiệp nhưng vẫn phải kê khai và nộp thuế.\n\nB\n\nKhông.\n\nC\n\n"
+            "Không, vì được miễn thành lập doanh nghiệp.\n\nD\n\n"
+            "Chỉ áp dụng nếu có lãi trên 100 triệu đồng/năm."
+        )
+        result = execute_and_classify(query)
+        assert result["query_type"] == "qa"
+
+    def test_money_amount_alone_is_not_loan_calculation(self):
+        result = execute_and_classify(
+            "Nếu một cá nhân chỉ bán duy nhất 01 căn nhà giá 3 tỷ thì có phải nộp thuế không?"
+        )
+        assert result["query_type"] != "calculation"
+
+
+def execute_and_classify(raw_query: str) -> dict:
+    """Run sanitize (as extract_query does) then the classifier."""
+    from app.agents.helpers.sanitize import _sanitize_query
+    return _build_classify_query(_fake_llm_concept())(_make_state(_sanitize_query(raw_query)))
+
+
+def _fake_llm_concept():
+    llm = MagicMock()
+    llm.invoke.return_value.content = "concept"
+    llm.invoke.return_value.usage_metadata = None
+    return llm
