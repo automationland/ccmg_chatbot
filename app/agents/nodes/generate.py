@@ -11,6 +11,9 @@ from app.agents.tools.land_price_tool import lookup_land_price
 from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
 from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
+from app.agents.helpers.citation_check import flag_unverified_citations
+from app.agents.helpers.article_fetch import expand_top_articles
+from app.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -83,28 +86,41 @@ def _parse_markdown_to_qa_answer(text: str) -> QAAnswer:
     for line in lines:
         stripped = line.strip()
 
-        m = re.match(r"\*\*Đáp án đúng[^:]*:(.*)", stripped)
-        if m:
+        # 1. Đáp án đúng
+        m = re.search(r"(?:🎯\s*)?\*?\*?Đáp án đúng\*?\*?[^:]*:\s*(.*)", stripped, re.IGNORECASE)
+        if m and m.group(1).strip():
             flush_section()
             current_section = "correct_answer"
-            section_buf = [m.group(1).strip().lstrip("**").strip()]
+            section_buf = [m.group(1).strip().lstrip("*").rstrip("*").strip()]
             continue
 
-        if re.match(r"\*\*Giải thích\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
-            flush_section()
-            current_section = "explanation"
-            section_buf = []
-            continue
-
-        if re.match(r"\*\*Căn cứ pháp lý\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
+        # 2. Căn cứ pháp lý
+        if re.search(r"(?:📌\s*)?\*?\*?(?:Căn cứ pháp lý|Cơ sở pháp lý)\*?\*?", stripped, re.IGNORECASE):
             flush_section()
             current_section = "term"
             section_buf = []
             continue
 
-        if re.match(r"\*\*Tại sao các đáp án khác sai\s*\*{0,2}\s*:?\s*\*{0,2}", stripped):
+        # 3. Phân tích chuyên sâu
+        if re.search(r"(?:💡\s*)?\*?\*?(?:Phân tích chuyên sâu|Phân tích chiều sâu pháp lý|Phân tích trọng tâm|Phân tích pháp lý|Giải thích)\b", stripped, re.IGNORECASE):
+            flush_section()
+            current_section = "explanation"
+            # Mẫu mới viết nội dung cùng dòng: "💡 **Giải thích:** ..."
+            inline = re.search(r"(?:Phân tích[^:*]*|Giải thích)\s*\**\s*:\s*\**\s*(.+)", stripped, re.IGNORECASE)
+            section_buf = [inline.group(1)] if inline else []
+            continue
+
+        # 4. Lưu ý thực tiễn & Bẫy thi / Tại sao đáp án khác sai
+        if re.search(r"(?:⚠️\s*)?\*?\*?(?:Lưu ý thực tiễn & Bẫy thi|Tại sao các đáp án khác sai|Tại sao các phương án khác sai|Vì sao các phương án khác sai|Vì sao các đáp án khác sai|Lưu ý bẫy thi & Điểm nhớ|Điểm bẫy cần nhớ|Lưu ý bẫy thi)\b", stripped, re.IGNORECASE):
             flush_section()
             current_section = "why_others_wrong"
+            section_buf = []
+            continue
+
+        # 5. Kết luận trọng tâm (cho câu hỏi tra cứu/khái niệm khi không có "Đáp án đúng")
+        if re.search(r"(?:🎯\s*)?\*?\*?(?:Kết luận trọng tâm|Trả lời trọng tâm)\*?\*?", stripped, re.IGNORECASE):
+            flush_section()
+            current_section = "correct_answer"
             section_buf = []
             continue
 
@@ -207,8 +223,11 @@ def _build_generate(llm: BaseChatModel):
                 query = f"{qa_query.question}\n\nCác phương án:\n{options_str}"
         docs = state.get("retrieved_docs", [])
         docs_relevant = state.get("docs_relevant", True)
+        # Grade threshold is only a weak relevance signal → still answer from weak context (except qa,
+        # whose answers are persisted as QARecords)
+        weak_context = bool(docs) and not docs_relevant
 
-        if not docs or not docs_relevant:
+        if not docs or (weak_context and query_type == "qa"):
             logger.info("[generate] fallback triggered due to empty or irrelevant context")
             result = {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
             if query_type == "qa":
@@ -233,7 +252,15 @@ def _build_generate(llm: BaseChatModel):
                 point or "",
             )
 
-        docs = _prepare_docs_for_generation(sorted(docs, key=_doc_sort_key), query_type)
+        # Chọn top-N theo thứ tự liên quan TRƯỚC, rồi mới sắp theo luật/điều cho dễ đọc
+        # (sắp theo law_id trước khi cắt làm rơi tài liệu đúng: 64% → 35% câu có căn cứ đúng)
+        settings = get_settings()
+        docs = expand_top_articles(
+            _prepare_docs_for_generation(docs, query_type),
+            settings.expand_top_articles,
+            settings.expanded_article_max_chars,
+        )
+        docs = sorted(docs, key=_doc_sort_key)
         web_text_blocks: list[str] = []
         web_markdown = _prepare_web_context(state)
 
@@ -262,53 +289,48 @@ def _build_generate(llm: BaseChatModel):
             )
 
         # ── Build user prompt — conditionally include MCQ steps ───────────────────
+        # ── Build user prompt — format depends on question type ─────────────────
         if query_type == "qa":
             intent_block = (
-                "QUY TRÌNH BẮT BUỘC KHI TRẢ LỜI TRẮC NGHIỆM:\n"
-                "   Bước 1 — Xác định LUẬT CHÍNH XÁC nhất cho từng phương án: "
-                "Đọc tài liệu RAG, tìm điều/khoản/điểm tương ứng với NỘI DUNG CỦA PHƯƠNG ÁN (không phải từ khóa).\n"
-                "   Bước 2 — ƯU TIÊN KHOẢN 1 khi câu hỏi hỏi về thẩm quyền/giải quyết/cấp phép: "
-                "Khoản 1 = thẩm quyền CHÍNH; khoản 2+ = ủy quyền/ủy kiểm. "
-                "Khi câu hỏi hỏi 'thẩm quyền thuộc về ai/cơ quan nào', đáp án phải ở khoản 1, "
-                "KHÔNG phải khoản 2+. "
-                "Tổ chức đăng ký đất đai thường là cơ quan được ỦY QUYỀN (khoản 2+), không phải thẩm quyền chính.\n"
-                "   Bước 3 — Xác định PHƯƠNG ÁN ĐÚNG: "
-                "Chọn phương án TRÙNG KHỚP nhất với quy định luật. "
-                "Nếu nhiều phương án đều có căn cứ, ưu tiên phương án có điều kiện ÍT HẠN CHẾ NHẤT.\n"
-                "   Bước 4 — LOẠI TRỪ phương án còn lại: "
-                "CHỈ loại khi luật NÓI THẲNG phương án sai — không suy luận ngược từ các phương án khác.\n"
-                "   LƯU Ý: Khi câu hỏi hỏi đối tượng 'được' làm gì, mỗi phương án mô tả MỘT nhóm — "
-                "luật liệt kê nhiều nhóm ≠ nhóm nào bị loại.\n"
-                "   ĐỊNH DẠNG XUẤT (bắt buộc):\n"
-                "   **Đáp án đúng: [chữ cái] : Nội dung đáp án đúng**\n\n"
-                "   **Căn cứ pháp lý**\n"
-                "   📌 [điểm x], khoản [y], Điều [z] - [Tên luật]\n\n"
-                "   **Giải thích**\n"
-                "   [Giải thích tại sao đáp án đúng]\n\n"
-                "   **Tại sao các đáp án khác sai**\n"
-                "   [Phân tích từng phương án sai]\n\n"
+                "CÁCH TRÌNH BÀY (CÂU HỎI TRẮC NGHIỆM) — đúng mẫu, không mở bài, không lặp lại câu hỏi:\n\n"
+                "🎯 **Đáp án đúng: [chữ cái]. [Nội dung phương án đúng]**\n\n"
+                "📌 **Căn cứ pháp lý:**\n"
+                "📌 [điểm x], khoản [y], Điều [z] - [Tên luật]\n"
+                "> \"[Trích 1 câu then chốt của điều luật từ tài liệu RAG]\"\n\n"
+                "💡 **Giải thích:** [1–2 câu vì sao đáp án đúng]\n\n"
+                "**Vì sao các phương án khác sai:**\n"
+                "- [chữ cái]. [lý do sai trong 1 câu: sai số liệu / sai thẩm quyền / nhầm đối tượng]\n\n"
+                "⚠️ **Bẫy thi:** [1 câu, chỉ khi có điểm dễ nhầm]\n\n"
             )
         else:
             intent_block = (
-                "Hướng dẫn trả lời:\n"
-                "   - Câu hỏi này KHÔNG PHẢI trắc nghiệm. KHÔNG dùng định dạng 'Đáp án đúng: X'.\n"
-                "   - Nếu context lấy từ ngân hàng câu hỏi, chỉ dùng phần giải thích và căn cứ pháp lý; "
-                "KHÔNG nhắc phương án A/B/C/D, KHÔNG viết 'Tại sao các đáp án khác sai'.\n"
-                "   - KHÔNG giới thiệu bản thân ở đầu câu trả lời.\n"
-                "   - KHÔNG kết thúc bằng câu gợi ý hỏi thêm.\n"
-                "   - Trả lời ĐÚNG TRỌNG TÂM câu hỏi rồi dừng.\n"
-                "   - Giữ toàn bộ câu trả lời thật gọn, tối đa khoảng 8-10 dòng.\n"
-                "   - Nếu câu hỏi liệt kê nhiều nội dung (VD: 'quyền VÀ nghĩa vụ'), "
-                "tách thành 2 phần rõ ràng, mỗi phần có trích dẫn riêng.\n"
-                "   - ƯU TIÊN khoản 1 khi câu hỏi hỏi thẩm quyền/cơ quan nào (khoản 1 = thẩm quyền CHÍNH, "
-                "khoản 2+ = ủy quyền).\n"
-                "   - Khi trả lời lookup/concept: trích luật xong → XUỐNG DÒNG → rồi mới viết "
-                "diễn giải. KHÔNG ghép diễn giải ngay sau dấu chấm cuối câu luật trên cùng dòng.\n\n"
+                "CÁCH TRÌNH BÀY (TRA CỨU / KHÁI NIỆM / TÌNH HUỐNG) — theo mẫu LOẠI 2 trong hướng dẫn hệ thống:\n"
+                "- Không tiêu đề mục, không 'Đáp án đúng', không 'Kết luận trọng tâm' / 'Phân tích chuyên sâu'. "
+                "Câu đầu tiên là câu trả lời.\n"
+                "- Chọn MỘT mẫu: (a) Có/Không → bắt đầu bằng 'Có.'/'Không.'; (b) số liệu, thời hạn, mức tiền → "
+                "IN ĐẬM con số ngay câu đầu; (c) liệt kê → câu dẫn nêu số lượng + gạch đầu dòng ngắn; "
+                "(d) thủ tục → 'Gồm n bước:' + các bước đánh số; (e) so sánh → bảng nhỏ; "
+                "(f) tình huống → kết luận 1 câu + 'Lý do:' 2–3 câu.\n"
+                "- Sau phần trả lời: mỗi căn cứ một dòng `📌 [điểm x], khoản [y], Điều [z] - [Tên luật]`; chỉ trích "
+                "nguyên văn (tối đa 1 câu, > \"...\") khi câu chữ quyết định đúng sai. Rồi `⚠️ **Bẫy thi:**` 1 câu, "
+                "CHỈ khi có điểm thật sự dễ nhầm.\n"
+                "- Mỗi ý chỉ nói MỘT lần. Độ dài: câu đơn giản khoảng 60–150 chữ; nhiều ý tối đa khoảng 250 chữ.\n\n"
             )
 
+        weak_context_note = (
+            "LƯU Ý: Tài liệu RAG tìm được có thể không khớp hoàn toàn với câu hỏi. "
+            "Chỉ khẳng định những gì tài liệu nêu rõ; phần nào không có căn cứ trong tài liệu thì nói rõ "
+            "là chưa đủ căn cứ và gợi ý học viên hỏi cụ thể hơn. Không bịa số Điều/khoản.\n\n"
+            if weak_context else ""
+        )
+        if weak_context:
+            logger.info("[generate] weak context (grade=irrelevant) → answering with caveat")
+
         user_content = (
+            f"{weak_context_note}"
             f"{intent_block}"
             "Yêu cầu nguồn tham khảo:\n"
+            "0) ĐỌC KỸ tài liệu RAG trước khi viết. Câu trả lời PHẢI đồng nhất 100% với con số, thời hạn trong tài liệu RAG.\n"
             "1) Ưu tiên tuyệt đối tài liệu RAG nội bộ; web chỉ dùng khi thực sự cần.\n"
             "2) Khi RAG và web nhất quán: tổng hợp ngắn gọn, trích căn cứ pháp lý từ RAG.\n"
             "3) Khi RAG và web có dấu hiệu mâu thuẫn: nêu ngắn gọn điểm khác biệt, "
@@ -318,11 +340,21 @@ def _build_generate(llm: BaseChatModel):
             "6) Nêu trực tiếp căn cứ pháp lý (tên luật/số luật/điều-khoản).\n"
             "7) Không nhắc ký hiệu block, nguồn kỹ thuật, SerpAPI trong câu trả lời.\n"
             "8) CẤM URL và cấm markdown link dạng [text](URL); mọi căn cứ phải là tên văn bản + "
-            "điều/khoản và trích nội dung từ RAG.\n\n"
+            "điều/khoản và trích nội dung từ RAG.\n"
+            "9) BẮT BUỘC chỉ xuất DUY NHẤT MỘT câu trả lời hoàn chỉnh theo đúng cách trình bày ở trên. "
+            "Tuyệt đối không xuất nhiều phiên bản, không tự tranh luận mâu thuẫn hay viết 'Cập nhật lại', 'Phân tích lại'.\n"
+            "10) Không sao chép dài điều luật; không nhắc lại cùng một nội dung ở nhiều chỗ.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"---\nCâu hỏi của học viên: {query}"
         )
+        if weak_context:
+            user_content += (
+                "\n\nBẮT BUỘC (tài liệu RAG chưa khớp hoàn toàn với câu hỏi): ở cuối câu trả lời, thêm khối\n"
+                "⚠️ **Chưa đủ căn cứ:**\n"
+                "- [Phần nào của câu hỏi tài liệu RAG KHÔNG quy định trực tiếp; gợi ý học viên hỏi cụ thể hơn]\n"
+                "Chỉ trích Điều/khoản có trong tài liệu RAG."
+            )
 
         prompt_messages = [
             {"role": "system", "content": CCMG_SYSTEM_PROMPT},
@@ -344,6 +376,7 @@ def _build_generate(llm: BaseChatModel):
 
         answer = _sanitize_web_source_phrasing(answer)
         answer = _postprocess_generated_answer(answer, query_type)
+        answer, _ = flag_unverified_citations(answer, docs)
         answer = _append_disclaimer(answer, query_type)
         qa_answer = _parse_markdown_to_qa_answer(answer)
 

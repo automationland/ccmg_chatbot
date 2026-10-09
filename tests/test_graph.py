@@ -242,6 +242,10 @@ class TestRouteAfterClassify:
         state = _make_state(query_type="lookup")
         assert route_after_classify(state) == "retrieve"
 
+    def test_overview_goes_to_overview_retrieve(self):
+        state = _make_state(query_type="overview")
+        assert route_after_classify(state) == "overview_retrieve"
+
 
 # ─── route_after_grading ──────────────────────────────────────────────────────
 
@@ -250,9 +254,9 @@ class TestRouteAfterGrading:
         state = _make_state(docs_relevant=True, retrieval_retry=0)
         assert route_after_grading(state) == "generate"
 
-    def test_routes_to_rewrite_when_irrelevant_first_time(self):
+    def test_irrelevant_goes_to_generate_without_retry(self):
         state = _make_state(docs_relevant=False, retrieval_retry=0)
-        assert route_after_grading(state) == "rewrite_query"
+        assert route_after_grading(state) == "generate"
 
     def test_routes_to_generate_after_max_retries(self):
         state = _make_state(docs_relevant=False, retrieval_retry=1)

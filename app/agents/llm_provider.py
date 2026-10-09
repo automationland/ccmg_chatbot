@@ -14,10 +14,11 @@ from app.config.settings import Settings, get_settings
 logger = logging.getLogger(__name__)
 
 
-def build_llm(settings: Settings | None = None) -> BaseChatModel:
+def build_llm(settings: Settings | None = None, thinking_budget: int | None = None) -> BaseChatModel:
     """
     Factory: trả về BaseChatModel tương ứng với settings.llm_provider.
     Nhận settings từ ngoài để dễ test/mock.
+    thinking_budget: chỉ áp dụng cho Gemini (None = mặc định của model).
     """
     if settings is None:
         settings = get_settings()
@@ -26,7 +27,7 @@ def build_llm(settings: Settings | None = None) -> BaseChatModel:
     logger.info(f"Building LLM: provider={provider}, model={settings.llm_model}")
 
     if provider == "gemini":
-        return _build_gemini(settings)
+        return _build_gemini(settings, thinking_budget)
     if provider == "openai":
         return _build_openai(settings)
     if provider == "ollama":
@@ -41,7 +42,7 @@ def build_llm(settings: Settings | None = None) -> BaseChatModel:
     )
 
 
-def _build_gemini(settings: Settings) -> BaseChatModel:
+def _build_gemini(settings: Settings, thinking_budget: int | None = None) -> BaseChatModel:
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
     except ImportError as e:
@@ -54,6 +55,7 @@ def _build_gemini(settings: Settings) -> BaseChatModel:
         model=settings.llm_model,
         google_api_key=settings.gemini_api_key,
         temperature=settings.temperature,
+        **({"thinking_budget": thinking_budget} if thinking_budget is not None else {}),
     )
 
 

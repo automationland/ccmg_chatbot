@@ -7,8 +7,13 @@ from app.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
+<<<<<<< Updated upstream
 def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_greeting", "generate_general_chat", "qa_convert_query", "execute_calculation_tool", "generate"]:
+=======
+def route_after_classify(state: CCMGState) -> Literal["retrieve", "rewrite_query", "generate_greeting", "generate_general_chat", "qa_convert_query", "execute_calculation_tool", "overview_retrieve"]:
+>>>>>>> Stashed changes
     query_type = state.get("query_type", "")
+    is_followup = state.get("is_followup", False)
     if query_type == "greeting":
         target = "generate_greeting"
     elif query_type == "general_chat":
@@ -17,8 +22,15 @@ def route_after_classify(state: CCMGState) -> Literal["retrieve", "generate_gree
         target = "qa_convert_query"
     elif query_type == "calculation":
         target = "execute_calculation_tool"
+<<<<<<< Updated upstream
     elif query_type == "land_price":
         target = "generate"
+=======
+    elif query_type == "overview":
+        target = "overview_retrieve"
+    elif is_followup and query_type in {"lookup", "concept"}:
+        target = "rewrite_query"
+>>>>>>> Stashed changes
     else:
         target = "retrieve"
     logger.info(f"[route] classify → {target}")
@@ -57,9 +69,7 @@ def route_after_grading(state: CCMGState) -> Literal["generate", "rewrite_query"
         logger.info("[route] grade → generate (qa bypass rewrite_query)")
         return "generate"
 
-    if state.get("retrieval_retry", 0) >= 1:
-        logger.info("[route] grade → generate (max retries reached, force generate)")
-        return "generate"
-
-    logger.info("[route] grade → rewrite_query (docs irrelevant, will retry)")
-    return "rewrite_query"
+    # Không retry khi docs irrelevant: rewrite + retrieve lần 2 tốn ~3.5s mà hiếm khi cải thiện;
+    # generate sẽ trả lời kèm lưu ý "chưa đủ căn cứ" (weak context)
+    logger.info("[route] grade → generate (docs irrelevant, no retry)")
+    return "generate"

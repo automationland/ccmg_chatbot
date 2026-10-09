@@ -8,7 +8,7 @@ from app.schemas.qa import QAAnswer, QAQueryV2, QARecord, QASearchResult
 class CCMGState(TypedDict):
     messages: Annotated[list, add_messages]
     query: str
-    query_type: str                # "greeting" | "qa" | "lookup" | "concept" | "general_chat" | "calculation"
+    query_type: str                # "greeting" | "qa" | "lookup" | "concept" | "overview" | "general_chat" | "calculation"
     search_params: dict
     retrieved_docs: list[dict]
     generation: str

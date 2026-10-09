@@ -7,7 +7,7 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         re.IGNORECASE
     )),
     ("LKDBDS2023", re.compile(
-        r"(?:Luật\s+)?[Kk]inh\s+doanh\s+[Bb]ất\s+động\s+sản(?:\s*2023)?|LKDBDS2023",
+        r"(?:Luật\s+)?(?:[Kk]inh\s+doanh\s+[Bb]ất\s+động\s+sản|KDBĐS|KDBDS)(?:\s*2023)?|LKDBDS(?:\s*2023)?",
         re.IGNORECASE
     )),
     ("LNO2023", re.compile(
@@ -27,8 +27,12 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"(?:Bộ\s+luật\s+|[Ll]uật\s+)[Dd]ân\s+sự(?:\s*2015)?|LDS2015",
         re.IGNORECASE
     )),
-    ("LDT", re.compile(
+    ("LDT2025", re.compile(
         r"(?:Luật\s+)?[Đđ]ầu\s+tư(?:\s*2025)?|LDT\b|LDT2025",
+        re.IGNORECASE
+    )),
+    ("LXD2025", re.compile(
+        r"(?:Luật\s+)?[Xx]ây\s+dựng\s*(?:năm\s*)?2025|LXD2025",
         re.IGNORECASE
     )),
     ("LXD2014", re.compile(
@@ -44,12 +48,21 @@ _LAW_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"|LTHUETNCN[-_]SDBS",
         re.IGNORECASE
     )),
-    ("LTHUETNCN2007", re.compile(
-        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+cá\s+nhân(?:\s*2007)?|LTHUETNCN2007",
+    ("LTHUETNCN2024", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+cá\s+nhân(?:\s*20\d\d)?|LTHUETNCN(?:2024|2007)?",
         re.IGNORECASE
     )),
-    ("LTHUETNDN", re.compile(
-        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+doanh\s+nghiệp|LTHUETNDN",
+    ("LTHUETNDN2025", re.compile(
+        r"(?:Luật\s+)?[Tt]huế\s+[Tt]hu\s+nhập\s+doanh\s+nghiệp|LTHUETNDN(?:2025)?",
+        re.IGNORECASE
+    )),
+    # Requires "Luật": bare "doanh nghiệp" appears in many KDBĐS questions and law_id is a hard lookup filter
+    ("LDN2022", re.compile(
+        r"Luật\s+[Dd]oanh\s+nghiệp(?:\s*20(?:20|22))?|LDN2022",
+        re.IGNORECASE
+    )),
+    ("LHNGD2014", re.compile(
+        r"(?:Luật\s+)?[Hh]ôn\s+nhân\s+(?:và\s+)?gia\s+đình(?:\s*2014)?|LHNGD2014",
         re.IGNORECASE
     )),
     ("LTHUE-SDBS", re.compile(
@@ -126,6 +139,7 @@ _MATERIAL_CALC_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+<<<<<<< Updated upstream
 _LAND_PRICE_PATTERNS = re.compile(
     r"(?:bảng\s*giá\s*đất|giá\s*đất|tra\s*cứu\s*giá"
     r"|đất\s*ở|thương\s*mại\s*dịch\s*vụ|sản\s*xuất\s*kinh\s*doanh"
@@ -133,6 +147,49 @@ _LAND_PRICE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+=======
+# Overview intent — applied on accent-folded text (see _fold_for_intent)
+_OVERVIEW_PATTERNS = re.compile(
+    r"(?:\btu\s*van\b|tong\s*quan|khai\s*quat|gioi\s*thieu|tim\s*hieu"
+    r"|(?:nhung|cac)\s+(?:bo\s+)?luat\b|nhung\s+van\s*ban\s+(?:nao|gi)"
+    r"|can\s+(?:nam|biet)\s+(?:nhung\s+)?(?:gi|luat)"
+    r"|^(?:bo\s+)?luat[^?.]{0,40}(?:gom|bao\s*gom|co)\s+(?:nhung\s+)?(?:gi|noi\s*dung|chuong)"
+    r"|noi\s*dung\s*chinh)",
+    re.IGNORECASE,
+)
+
+# Signals of a specific question — these stay on the concept/lookup path
+_SPECIFIC_SIGNALS = re.compile(
+    r"(?:dieu\s+\d|khoan\s+\d|bao\s*nhieu|bao\s*lau|dieu\s*kien|thu\s*tuc|ho\s*so"
+    r"|thoi\s*han|muc\s*phat|xu\s*phat|thue\s*suat|ty\s*le|%|quyen\s+(?:gi|va|cua)|nghia\s*vu"
+    r"|co\s+duoc|duoc\s+(?:phep|khong)|co\s+phai|phai\s+lam\s+gi|truong\s*hop)",
+    re.IGNORECASE,
+)
+
+# _LAW_PATTERNS ids that differ from law_id stored in Qdrant (None = skip in overview)
+_OVERVIEW_LAW_ID_ALIASES = {
+    "LDD2024-SDBS": "LDD2024",
+    "LTHUETNCN-SDBS": "LTHUETNCN2024",
+    "LTHUE-SDBS": None,
+}
+
+# Topic → laws (Qdrant law_id). No topic matched → _OVERVIEW_DEFAULT_LAWS.
+# Matched on accented text: folded text is ambiguous ("bắt đầu từ" → "dau tu").
+_OVERVIEW_TOPICS: list[tuple[re.Pattern, list[str]]] = [
+    (re.compile(r"thuế", re.IGNORECASE), ["LTHUETNCN2024", "LTHUETNDN2025", "LTHUEGTGT2024", "LTHUESDDPHINONGNGHIEP2024"]),
+    (re.compile(r"đất\s+đai|quyền\s+sử\s+dụng\s+đất", re.IGNORECASE), ["LDD2024"]),
+    (re.compile(r"nhà\s+ở", re.IGNORECASE), ["LNO2023"]),
+    (re.compile(r"môi\s+giới", re.IGNORECASE), ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]),
+    (re.compile(r"kinh\s+doanh", re.IGNORECASE), ["LKDBDS2023"]),
+    (re.compile(r"xây\s+dựng", re.IGNORECASE), ["LXD2014"]),
+    (re.compile(r"đầu\s+tư", re.IGNORECASE), ["LDT2025"]),
+    (re.compile(r"rửa\s+tiền", re.IGNORECASE), ["LCRT2022"]),
+    (re.compile(r"công\s+chứng", re.IGNORECASE), ["LCC2024"]),
+]
+_OVERVIEW_DEFAULT_LAWS = ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]
+_OVERVIEW_MAX_LAWS = 6
+
+>>>>>>> Stashed changes
 _EMOJI_PATTERN = re.compile(
     r'[\U0001F600-\U0001F64F'
     r'\U0001F300-\U0001F5FF'

@@ -46,7 +46,7 @@ class HealthService:
             client.admin.command("ping")
             client.close()
             return "connected"
-        except (ConnectionFailure, ServerSelectionTimeoutError) as e:
+        except Exception as e:
             logger.error(f"MongoDB health check failed: {e}")
             return "disconnected"
 

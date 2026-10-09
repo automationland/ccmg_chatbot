@@ -8,6 +8,8 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    volumes:
+      - ./app:/app/app
     restart: unless-stopped
 
   streamlit:
@@ -21,6 +23,8 @@ services:
       - FASTAPI_BACKEND_URL=http://backend:8000
     depends_on:
       - backend
+    volumes:
+      - ./ui:/app/ui
     restart: unless-stopped
   
   9router:
@@ -31,5 +35,5 @@ services:
     depends_on:
       - backend
     volumes:
-      - C:\Users\quan\AppData\Roaming\Cursor\User\globalStorage\state.vscdb:/home/node/.config/Cursor/User/globalStorage/state.vscdb:ro
+      - C:\Users\trita\AppData\Roaming\Cursor\User\globalStorage\state.vscdb:/home/node/.config/Cursor/User/globalStorage/state.vscdb:ro
     restart: unless-stopped

@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     router_url: Optional[str] = None
     router_combo: Optional[str] = None
 
+    # Jev AI (TypeSafe AI) Configuration
+    jev_api_key: Optional[str] = None
+    typesafe_api_key: Optional[str] = None
+
     # Qdrant Configuration
     qdrant_url: Optional[str] = None
     qdrant_api_key: Optional[str] = None
@@ -98,9 +102,9 @@ class Settings(BaseSettings):
     allowed_origins: List[str] = ["*"]
 
     # Model Settings
-    embedding_model: str = ""
+    embedding_model: str = "gemini-api"  # Dense embedding via Gemini API (768-dim)
     embedding_device: str = "cpu"
-    embedding_batch_size: int = 16
+    embedding_batch_size: int = 32
     enable_dense_vector: bool = True
     enable_sparse_vector: bool = True
     enable_colbert_vector: bool = True
@@ -111,11 +115,27 @@ class Settings(BaseSettings):
     colbert_model: str = "colbert-ir/colbertv2.0"
 
     # Multi-stage hybrid pipeline
-    hybrid_dense_candidates: int = 20
-    hybrid_sparse_candidates: int = 20
-    hybrid_rrf_candidates: int = 15
+    hybrid_dense_candidates: int = 40
+    hybrid_sparse_candidates: int = 40
+    hybrid_rrf_candidates: int = 30
     hybrid_prefetch_limit_multiplier: int = 3
-    top_k: int = 5
+    # Chat retrieval branches, comma-separated subset of "dense,bm25,colbert". Eval on ccmg_v2 (81 cases):
+    # dense alone ranks best (Hit@1 70%, MRR 0.78 vs 59% / 0.70 for RRF of all three) with the same share of
+    # correct articles reaching the LLM, and skips loading ColBERT (~440MB RAM).
+    chat_search_branches: str = "dense"
+    # +0.30 score boost for chunks of the law named in the query. Helped when retrieval was weak; on
+    # ccmg_v2 it lowers dense Hit@1 from 70% to 65%.
+    chat_law_boost: bool = False
+    # Generation context: replace the top-N retrieved articles by their full text (all clauses),
+    # so exceptions/conditions in sibling clauses reach the LLM. 0 = off.
+    expand_top_articles: int = 3
+    expanded_article_max_chars: int = 3000
+    # Optional separate model for answer generation (generate / generate_overview); empty = LLM_MODEL.
+    generate_llm_model: str = ""
+    # Thinking token budget for the generate model (Gemini). None = model default; 0 = off.
+    # gemini-3.x thinks by default and would otherwise spend the whole answer limit on thinking.
+    generate_thinking_budget: Optional[int] = None
+    top_k: int = 15
     max_tokens: int = 1000
     temperature: float = 0.15
 
@@ -131,6 +151,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="ignore",
     )
 
     @staticmethod

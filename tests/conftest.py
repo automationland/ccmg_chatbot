@@ -35,3 +35,13 @@ except ImportError:
         )
     except ImportError:
         pass  # Fixtures will be imported directly in tests if needed
+
+
+@pytest.fixture(autouse=True)
+def _no_article_expansion(monkeypatch):
+    """Unit tests must not hit Qdrant: disable full-article context expansion in generate.
+
+    Tests of the expansion itself call expand_top_articles directly with a mocked search service.
+    """
+    from app.config.settings import get_settings
+    monkeypatch.setattr(get_settings(), "expand_top_articles", 0)

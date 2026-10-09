@@ -17,6 +17,7 @@ from app.agents.helpers.constants import (
 )
 from app.agents.helpers.models import (
     _reranker_model,
+    get_reranker_model,
     _get_hybrid_search_resources,
 )
 from app.agents.helpers.retrieval import (
@@ -31,52 +32,76 @@ from app.utils.collection_profiles import get_search_profile
 logger = logging.getLogger(__name__)
 
 
+from app.agents.helpers.article_grouper import (
+    extract_scope_filter,
+    group_and_rank_by_article,
+)
+
+
 class CustomSearchServiceRetriever(BaseRetriever):
     search_service: Any
     query_type: str
     search_params: dict
 
-    def _build_filter(self) -> Optional[models.Filter]:
+    def _build_filter(self, query: str = "") -> Optional[models.Filter]:
+        params = dict(self.search_params or {})
+        # Only apply hard filter if explicitly specified in request search_params, not heuristic
         conditions = [
             models.FieldCondition(key=key, match=models.MatchValue(value=value))
-            for key, value in (self.search_params or {}).items()
+            for key, value in params.items()
             if isinstance(value, (bool, int, str))
         ]
         return models.Filter(must=conditions) if conditions else None
 
-    def _hybrid_query_points(self, query: str) -> list[LangchainDocument]:
+    def _hybrid_query_points(self, query: str, limit: int = CHAT_TOP_K) -> list[LangchainDocument]:
         profile = get_search_profile(self.query_type)
         settings = get_settings()
         collection_name = profile.collection_name or settings.QDRANT_COLLECTION
         client, dense_model, sparse_model, colbert_model = _get_hybrid_search_resources()
 
-        dense_vector = dense_model.encode([query], show_progress_bar=False)[0].tolist()
-        sparse_raw = list(sparse_model.embed([query]))[0]
-        colbert_vector = list(colbert_model.embed([query]))[0].tolist()
+        query_filter = self._build_filter(query)
+        fetch_limit = max(limit * 4, 60)
 
-        sparse_vector = models.SparseVector(
-            indices=sparse_raw.indices.tolist() if hasattr(sparse_raw.indices, "tolist") else list(sparse_raw.indices),
-            values=sparse_raw.values.tolist() if hasattr(sparse_raw.values, "tolist") else list(sparse_raw.values),
-        )
+        dense_raw = dense_model.encode([query], show_progress_bar=False)[0]
+        dense_vector = dense_raw.tolist() if hasattr(dense_raw, "tolist") else list(dense_raw)
+        prefetch = [models.Prefetch(
+            query=dense_vector, using="dense", limit=max(settings.hybrid_dense_candidates, 60), filter=query_filter,
+        )]
+        if sparse_model is not None:
+            sparse_raw = list(sparse_model.embed([query]))[0]
+            sparse_vector = models.SparseVector(
+                indices=sparse_raw.indices.tolist() if hasattr(sparse_raw.indices, "tolist") else list(sparse_raw.indices),
+                values=sparse_raw.values.tolist() if hasattr(sparse_raw.values, "tolist") else list(sparse_raw.values),
+            )
+            prefetch.append(models.Prefetch(
+                query=sparse_vector, using="bm25", limit=max(settings.hybrid_sparse_candidates, 60), filter=query_filter,
+            ))
+        if colbert_model is not None:
+            colbert_vector = list(colbert_model.embed([query]))[0].tolist()
+            prefetch.append(models.Prefetch(
+                query=colbert_vector, using="colbertv2.0", limit=max(settings.hybrid_rrf_candidates, 60), filter=query_filter,
+            ))
 
-        query_filter = self._build_filter()
-        dense_limit = max(settings.hybrid_dense_candidates, CHAT_TOP_K)
-        sparse_limit = max(settings.hybrid_sparse_candidates, CHAT_TOP_K)
-        colbert_limit = max(settings.hybrid_rrf_candidates, CHAT_TOP_K)
+        if len(prefetch) == 1:
+            # Single branch (dense): direct query keeps cosine scores, which grade_documents' threshold expects
+            response = client.query_points(
+                collection_name=collection_name,
+                query=dense_vector,
+                using="dense",
+                query_filter=query_filter,
+                limit=fetch_limit,
+                with_payload=True,
+            )
+        else:
+            response = client.query_points(
+                collection_name=collection_name,
+                prefetch=prefetch,
+                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                limit=fetch_limit,
+                with_payload=True,
+            )
 
-        response = client.query_points(
-            collection_name=collection_name,
-            prefetch=[
-                models.Prefetch(query=dense_vector, using="dense", limit=dense_limit, filter=query_filter),
-                models.Prefetch(query=sparse_vector, using="bm25", limit=sparse_limit, filter=query_filter),
-                models.Prefetch(query=colbert_vector, using="colbertv2.0", limit=colbert_limit, filter=query_filter),
-            ],
-            query=models.FusionQuery(fusion=models.Fusion.RRF),
-            limit=CHAT_TOP_K,
-            with_payload=True,
-        )
-
-        docs: list[LangchainDocument] = []
+        raw_docs: list[LangchainDocument] = []
         for point in response.points:
             payload = point.payload or {}
             meta = {k: v for k, v in payload.items() if k != "content"}
@@ -84,7 +109,17 @@ class CustomSearchServiceRetriever(BaseRetriever):
             meta["score"] = point.score
             raw_content = str(payload.get("content") or payload.get("page_content") or "")
             content_str = _format_mcq_collection_content(raw_content, meta, self.query_type)
-            docs.append(LangchainDocument(page_content=content_str or raw_content, metadata=meta))
+            raw_docs.append(LangchainDocument(page_content=content_str or raw_content, metadata=meta))
+
+        # Article-Level Grouping with Article Diversity (Pass 1: 1 chunk/article, Pass 2: fill to target_k)
+        docs = group_and_rank_by_article(
+            raw_docs,
+            query=query if settings.chat_law_boost else "",
+            target_k=limit,
+            max_articles=limit,
+            max_chunks_per_article=2,
+            adaptive_drop_ratio=0.25,
+        )
         return docs
 
     def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> list[LangchainDocument]:
@@ -172,8 +207,9 @@ def retrieve(state: CCMGState) -> dict:
     retrieve_elapsed = (datetime.now(timezone.utc) - retrieval_start).total_seconds()
     logger.info(f"[retrieve] raw retrieval docs={len(raw_docs)} time={retrieve_elapsed:.3f}s")
 
-    if _reranker_model is None or not raw_docs:
-        if _reranker_model is None:
+    reranker = get_reranker_model()
+    if reranker is None or not raw_docs:
+        if reranker is None:
             logger.warning("[retrieve] reranker unavailable, returning raw docs")
         docs = []
         for doc in raw_docs:
@@ -191,7 +227,7 @@ def retrieve(state: CCMGState) -> dict:
     rerank_start = datetime.now(timezone.utc)
     try:
         pairs = [[query, doc.page_content] for doc in raw_docs]
-        scores = _reranker_model.predict(pairs)
+        scores = reranker.predict(pairs)
         if hasattr(scores, "tolist"):
             scores = scores.tolist()
         scores = list(scores)
