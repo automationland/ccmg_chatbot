@@ -3,7 +3,7 @@ from app.agents.nodes.classify_query import _build_classify_query
 from app.agents.nodes.retrieve import retrieve_rag_and_web_context
 from app.agents.nodes.grade_documents import grade_documents
 from app.agents.nodes.rewrite_query import _build_rewrite_query
-from app.agents.nodes.generate import _build_generate, _build_generate_greeting, generate_general_chat
+from app.agents.nodes.generate import _build_generate, _build_generate_greeting, generate_general_chat, answer_history_recall
 from app.agents.nodes.finalize import finalize
 from app.agents.nodes.qa_convert import _build_qa_convert_query
 from app.agents.nodes.qa_search import qa_search
@@ -20,6 +20,7 @@ __all__ = [
     "_build_generate",
     "_build_generate_greeting",
     "generate_general_chat",
+    "answer_history_recall",
     "finalize",
     "_build_qa_convert_query",
     "qa_search",

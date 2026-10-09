@@ -7,11 +7,13 @@ from app.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
-def route_after_classify(state: CCMGState) -> Literal["retrieve", "rewrite_query", "generate_greeting", "generate_general_chat", "qa_convert_query", "execute_calculation_tool", "overview_retrieve", "generate"]:
+def route_after_classify(state: CCMGState) -> Literal["retrieve", "rewrite_query", "generate_greeting", "generate_general_chat", "answer_history_recall", "qa_convert_query", "execute_calculation_tool", "overview_retrieve", "generate"]:
     query_type = state.get("query_type", "")
     is_followup = state.get("is_followup", False)
     if query_type == "greeting":
         target = "generate_greeting"
+    elif query_type == "history_recall":
+        target = "answer_history_recall"
     elif query_type == "general_chat":
         target = "generate_general_chat"
     elif query_type == "qa":

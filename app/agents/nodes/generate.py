@@ -12,6 +12,9 @@ from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_
 from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
 from app.agents.helpers.citation_check import flag_unverified_citations
+from app.agents.helpers.history import _build_history_context
+from app.agents.helpers.patterns import _HISTORY_RECALL_PATTERNS
+from app.agents.nodes.classify_query import _fold_for_intent
 from app.agents.helpers.article_fetch import expand_top_articles
 from app.config.settings import get_settings
 
@@ -444,4 +447,27 @@ def generate_general_chat(state: CCMGState) -> dict:
         "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
     )
 
+    return {"generation": answer}
+
+def answer_history_recall(state: CCMGState) -> dict:
+    """Answer "what did I ask?" from this session's own messages."""
+    query = state["query"]
+    _, history = _build_history_context(state.get("messages", []), query)
+    # Bỏ các câu "nãy tôi hỏi gì" trước đó khỏi danh sách
+    asked = [
+        content for role, content in history
+        if role == "user" and not _HISTORY_RECALL_PATTERNS.search(_fold_for_intent(content))
+    ]
+    logger.info(f"[answer_history_recall] previous_questions={len(asked)}")
+
+    if not asked:
+        answer = (
+            "Trong phiên này bạn chưa hỏi câu nào trước đó. "
+            "Bạn cứ đặt câu hỏi về pháp luật bất động sản hoặc ôn thi CCMG nhé!"
+        )
+    elif len(asked) == 1:
+        answer = f"Câu bạn vừa hỏi là:\n\n> {asked[0]}"
+    else:
+        lines = "\n".join(f"{i}. {q}" for i, q in enumerate(asked, 1))
+        answer = f"Các câu bạn đã hỏi gần đây (cũ → mới):\n\n{lines}"
     return {"generation": answer}
