@@ -1,35 +1,9 @@
-"""
-CCMG Chatbot Evaluation — Full Evaluation Runner (v3)
-
-Đọc tất cả sheets từ file Excel, gửi từng câu hỏi + đáp án tới chatbot RAG
-(POST /chat/), so sánh:
-  - Đáp án đúng: cột "Đáp án đúng" của Excel
-  - Đáp án chatbot: trích từ câu trả lời của chatbot
-  - Trích dẫn luật Excel: cột "Người giải lần đầu"
-  - Trích dẫn luật chatbot: trích từ answer text + all top_k sources
-  - Thuật ngữ (mới): cột "Thuật ngữ" — chuẩn thuật ngữ cần trích dẫn
-  - Nội dung thuật ngữ (mới): cột "Nội dung thuật ngữ" — dùng để verify chuẩn xác
-  - Top K sources: toàn bộ top_k sources từ API
-
-Output columns (sheet Chi tiết):
-  STT | Sheet | Loại | Câu hỏi | Phương án | Đáp án Excel | Đáp án Chatbot | …
-  | Kết quả | Điểm Lý do | Thuật ngữ Excel | Nội dung thuật ngữ | Trích dẫn | Top K | Lỗi
-
-Output:
-  - ccmg_eval_results_<ts>.xlsx   Sheet "Tổng quan" + "Chi tiết"
-  - ccmg_eval_results_<ts>.json  Chi tiết đầy đủ từng câu
-
-Chạy:
-    python tests/test_ccmg_evaluation.py
-    python tests/test_ccmg_evaluation.py --max 10
-    python tests/test_ccmg_evaluation.py --sheet 0
-    python tests/test_ccmg_evaluation.py --sheets 0 1
-"""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -38,12 +12,29 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+# Force HuggingFace, Torch, and FastEmbed cache to Drive D (Drive C has 0 bytes free)
+os.environ["HF_HOME"] = r"D:\hf_cache"
+os.environ["HUGGINGFACE_HUB_CACHE"] = r"D:\hf_cache\hub"
+os.environ["TORCH_HOME"] = r"D:\hf_cache\torch"
+os.environ["FASTEMBED_CACHE_PATH"] = r"D:\hf_cache\fastembed"
+
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+        sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
+    except Exception:
+        pass
+
+# Ensure project root is in sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import httpx
 import openpyxl
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
 from tqdm import tqdm
+
+from tests.ir_metrics import evaluate_retrieval_and_citation
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
@@ -580,7 +571,140 @@ def load_excel(filepath: Path, sheet_indices: Optional[list[int]] = None) -> lis
     return all_records
 
 
+def load_csv(filepath: Path) -> list[dict[str, Any]]:
+    """Read questions from standardized or raw CSV format."""
+    import csv
+    records = []
+    with open(filepath, "r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        for i, row in enumerate(reader):
+            question = row.get("Question") or row.get("Câu Hỏi") or row.get("câu_hỏi") or ""
+            if not question:
+                continue
+            options = row.get("Options") or row.get("Đáp án") or ""
+            if " | " in options:
+                options = "\n".join(part.strip() for part in options.split(" | ") if part.strip())
+
+            gt_correct = row.get("Correct Answer") or row.get("Đáp án đúng") or ""
+            reasoning = row.get("Explanation") or row.get("Chốt đáp án") or row.get("Người giải lần đầu") or ""
+            term = row.get("Term") or row.get("Thuật ngữ") or ""
+            term_content = row.get("Term Content") or row.get("Nội dung thuật ngữ") or ""
+            topic = row.get("Topic") or row.get("Chuyên đề") or filepath.stem
+
+            records.append({
+                "stt": row.get("ID") or row.get("STT") or str(i + 1),
+                "sheet_index": 0,
+                "sheet_name": topic,
+                "question": question.strip(),
+                "answer_options": options.strip(),
+                "gt_correct_answer": gt_correct.strip(),
+                "gt_reasoning": reasoning.strip(),
+                "gt_term_label": term.strip(),
+                "gt_term_content": term_content.strip(),
+            })
+    return records
+
+
+def load_json(filepath: Path) -> list[dict[str, Any]]:
+    """Read prompt test cases from JSON format."""
+    with open(filepath, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    records = []
+    for i, item in enumerate(data):
+        q = item.get("question", "")
+        if not q:
+            continue
+        opts = item.get("options", {})
+        if isinstance(opts, dict):
+            options_str = "\n".join(f"{k}. {v}" for k, v in opts.items())
+        else:
+            options_str = str(opts or "")
+
+        records.append({
+            "stt": item.get("id") or str(i + 1),
+            "sheet_index": 0,
+            "sheet_name": item.get("topic") or item.get("category") or "PromptTest",
+            "question": q.strip(),
+            "answer_options": options_str.strip(),
+            "gt_correct_answer": item.get("correct_answer", ""),
+            "gt_reasoning": item.get("expected_citation", ""),
+            "gt_term_label": ", ".join(item.get("key_terms", [])),
+            "gt_term_content": item.get("expected_citation", ""),
+            "prompt_criteria": item.get("prompt_criteria", {}),
+            "category": item.get("category", "mcq"),
+        })
+    return records
+
+
+def load_any_dataset(
+    filepath: Optional[Path] = None,
+    sheet_indices: Optional[list[int]] = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Unified dataset loader with graceful fallback (Excel -> Prompt JSON -> QA CSV)."""
+    target = filepath or EXCEL_PATH
+
+    if target and Path(target).exists():
+        p = Path(target)
+        if p.suffix.lower() in (".xlsx", ".xls"):
+            return load_excel(p, sheet_indices=sheet_indices), str(p)
+        elif p.suffix.lower() == ".csv":
+            return load_csv(p), str(p)
+        elif p.suffix.lower() == ".json":
+            return load_json(p), str(p)
+
+    # Fallback 1: Prompt test cases JSON
+    prompt_json = Path(__file__).parent.parent / "data" / "prompt_test_cases.json"
+    if prompt_json.exists():
+        print(f"[Dataset] Target not found. Using Prompt Test Cases: {prompt_json.name}")
+        return load_json(prompt_json), str(prompt_json)
+
+    # Fallback 2: First CSV in standardized QA dataset
+    csv_dir = Path(__file__).parent.parent / "data" / "qa_dataset" / "standardized"
+    csv_files = sorted(csv_dir.glob("*.csv"))
+    if csv_files:
+        print(f"[Dataset] Using Standardized QA dataset: {csv_files[0].name}")
+        return load_csv(csv_files[0]), str(csv_files[0])
+
+    raise FileNotFoundError(f"No dataset found at {target} and no fallbacks available.")
+
+
 # ─── Chatbot Interaction ────────────────────────────────────────────────────────
+
+async def ask_chatbot_direct(
+    question: str,
+    answer_options: str,
+    session_id: Optional[str] = None,
+    top_k: int = DEFAULT_TOP_K,
+    agent: Any = None,
+) -> dict[str, Any]:
+    """In-process execution using LegalAgent directly (no HTTP server required)."""
+    from app.agents.legal_agent import LegalAgent
+    from app.agents.llm_provider import build_llm
+    from app.schemas.chat import ChatRequest
+
+    if agent is None:
+        agent = LegalAgent(llm=build_llm())
+
+    query = question
+    if answer_options and answer_options.strip():
+        query = f"{question.strip()}\n{answer_options.strip()}"
+
+    req = ChatRequest(
+        query=query,
+        session_id=session_id or str(uuid.uuid4())[:24].rjust(24, "0"),
+        top_k=top_k,
+    )
+    try:
+        resp = await agent.process_message(req)
+        return {
+            "answer": resp.get("answer", ""),
+            "sources": resp.get("sources", []),
+            "session_id": resp.get("session_id", ""),
+            "error": None,
+        }
+    except Exception as exc:
+        return {"answer": "", "sources": [], "session_id": session_id or "", "error": str(exc)}
+
 
 async def ask_chatbot(
     client: httpx.AsyncClient,
@@ -625,29 +749,66 @@ async def ask_chatbot(
 
 
 async def run_evaluation(
+    records: Optional[list[dict[str, Any]]] = None,
+    input_path: Optional[Path] = None,
     max_questions: Optional[int] = None,
     sheet_indices: Optional[list[int]] = None,
     top_k: int = DEFAULT_TOP_K,
+    mode: str = "auto",
+    eval_jev: bool = False,
 ) -> list[dict[str, Any]]:
-    """Main evaluation loop."""
-    print(f"Đọc file Excel: {EXCEL_PATH}")
-    records = load_excel(EXCEL_PATH, sheet_indices=sheet_indices)
+    """Main evaluation loop supporting both in-process and API execution."""
+    if records is None:
+        records, resolved_src = load_any_dataset(input_path, sheet_indices=sheet_indices)
+        print(f"Nguồn dữ liệu đánh giá: {resolved_src}")
     if max_questions:
         records = records[:max_questions]
-    print(f"Đã đọc {len(records)} câu hỏi (từ {len(set(r['sheet_name'] for r in records))} sheet)\n")
+    print(f"Đã nạp {len(records)} câu hỏi đánh giá\n")
 
     results:    list[dict[str, Any]] = []
     session_id: Optional[str]        = None
+    agent = None
+
+    # Determine execution mode
+    use_direct = False
+    if mode == "direct":
+        use_direct = True
+    elif mode == "api":
+        use_direct = False
+    else:  # auto
+        try:
+            async with httpx.AsyncClient() as client:
+                r = await client.get(f"{API_BASE}/health", timeout=3)
+                use_direct = r.status_code != 200
+        except Exception:
+            use_direct = True
+
+    if use_direct:
+        print(">> Chế độ thực thi: DIRECT (in-process LegalAgent)")
+        from app.agents.legal_agent import LegalAgent
+        from app.agents.llm_provider import build_llm
+        agent = LegalAgent(llm=build_llm())
+    else:
+        print(f">> Chế độ thực thi: API ({API_BASE})")
 
     async with httpx.AsyncClient() as client:
         for i, record in enumerate(tqdm(records, desc="Đang chạy chatbot")):
-            result = await ask_chatbot(
-                client,
-                question=record["question"],
-                answer_options=record["answer_options"],
-                session_id=session_id,
-                top_k=top_k,
-            )
+            if use_direct:
+                result = await ask_chatbot_direct(
+                    question=record["question"],
+                    answer_options=record["answer_options"],
+                    session_id=session_id,
+                    top_k=top_k,
+                    agent=agent,
+                )
+            else:
+                result = await ask_chatbot(
+                    client,
+                    question=record["question"],
+                    answer_options=record["answer_options"],
+                    session_id=session_id,
+                    top_k=top_k,
+                )
             session_id = result.get("session_id") or session_id
 
             chatbot_answer = result.get("answer", "")
@@ -671,6 +832,20 @@ async def run_evaluation(
                 chatbot_answer=chatbot_answer,
                 sources=sources,
             )
+
+            # ── Score with Jev AI / G-Eval (Conciseness, Focus, Legal Depth) ───
+            jev_eval: dict[str, Any] = {}
+            if eval_jev and chatbot_answer:
+                try:
+                    from app.services.jev_service import get_jev_service
+                    jev_svc = get_jev_service()
+                    jev_eval = await jev_svc.evaluate_response(
+                        question=record["question"],
+                        answer=chatbot_answer,
+                        ground_truth=record.get("gt_reasoning") or record.get("gt_correct_answer", ""),
+                    )
+                except Exception as jev_err:
+                    print(f"  [Jev Warning] Không thể chấm điểm qua Jev: {jev_err}")
 
             # ── Extract citations from answer text ─────────────────────────────
             cb_cites_from_text = extract_citations(chatbot_answer)
@@ -722,6 +897,19 @@ async def run_evaluation(
             is_tf = any(kw in opts_norm for kw in ["đúng", "sai", "đúng\n", "sai\n"])
             question_type = "Đúng/Sai" if is_tf else "Trắc nghiệm"
 
+            # ── IR & Citation Metrics (Hit Rate@K, Recall@K, Precision@K) ─────
+            gt_law_text = " ".join(filter(None, [
+                record.get("gt_reasoning", ""),
+                record.get("gt_term_label", ""),
+                record.get("gt_term_content", ""),
+            ]))
+            ir_metrics = evaluate_retrieval_and_citation(
+                gt_text=gt_law_text,
+                cb_answer=chatbot_answer,
+                sources=sources,
+                top_k=top_k,
+            )
+
             results.append({
                 # ── Input data ─────────────────────────────────────────────────
                 "stt":               record.get("stt", i + 1),
@@ -749,6 +937,19 @@ async def run_evaluation(
                 "term_score":        term_result["score"],
                 "term_verdict":      term_result["verdict"],
                 "term_details":      term_result["details"],
+                # ── IR & Citation Metrics ──────────────────────────────────────
+                "retrieval_hit_rate":    ir_metrics.get("retrieval_hit_rate"),
+                "retrieval_recall":      ir_metrics.get("retrieval_recall"),
+                "retrieval_precision":   ir_metrics.get("retrieval_precision"),
+                "citation_precision":    ir_metrics.get("citation_precision"),
+                "citation_recall":       ir_metrics.get("citation_recall"),
+                "citation_f1":           ir_metrics.get("citation_f1"),
+                # ── Jev AI / G-Eval Scores ─────────────────────────────────────
+                "jev_conciseness":   jev_eval.get("conciseness"),
+                "jev_core_focus":    jev_eval.get("core_focus"),
+                "jev_legal_depth":   jev_eval.get("legal_depth"),
+                "jev_overall_score": jev_eval.get("overall_score"),
+                "jev_feedback":      jev_eval.get("feedback"),
                 # ── Citations ──────────────────────────────────────────────────
                 "gt_citations":       gt_cites_human,
                 "cb_citations_text":  cb_cites_text_human,
@@ -835,6 +1036,18 @@ def compute_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "mc_accuracy": mc_acc,
         # Per-sheet breakdown
         "per_sheet":   sheet_stats,
+        # IR & Citation Metrics Breakdown
+        "hit_rate_pct":            round(sum(h for h in [r.get("retrieval_hit_rate") for r in answered] if h is not None) / max(1, sum(1 for r in answered if r.get("retrieval_hit_rate") is not None)) * 100, 1) if any(r.get("retrieval_hit_rate") is not None for r in answered) else None,
+        "retrieval_recall_pct":    round(sum(rc for rc in [r.get("retrieval_recall") for r in answered] if rc is not None) / max(1, sum(1 for r in answered if r.get("retrieval_recall") is not None)) * 100, 1) if any(r.get("retrieval_recall") is not None for r in answered) else None,
+        "retrieval_precision_pct": round(sum(p for p in [r.get("retrieval_precision") for r in answered] if p is not None) / max(1, sum(1 for r in answered if r.get("retrieval_precision") is not None)) * 100, 1) if any(r.get("retrieval_precision") is not None for r in answered) else None,
+        "citation_precision_pct":  round(sum(cp for cp in [r.get("citation_precision") for r in answered] if cp is not None) / max(1, sum(1 for r in answered if r.get("citation_precision") is not None)) * 100, 1) if any(r.get("citation_precision") is not None for r in answered) else None,
+        "citation_recall_pct":     round(sum(cr for cr in [r.get("citation_recall") for r in answered] if cr is not None) / max(1, sum(1 for r in answered if r.get("citation_recall") is not None)) * 100, 1) if any(r.get("citation_recall") is not None for r in answered) else None,
+        "citation_f1_pct":         round(sum(cf for cf in [r.get("citation_f1") for r in answered] if cf is not None) / max(1, sum(1 for r in answered if r.get("citation_f1") is not None)) * 100, 1) if any(r.get("citation_f1") is not None for r in answered) else None,
+        # Jev AI Breakdown
+        "avg_jev_overall":     round(sum(j for j in [r.get("jev_overall_score") for r in answered] if j is not None) / max(1, sum(1 for r in answered if r.get("jev_overall_score") is not None)), 2) if any(r.get("jev_overall_score") is not None for r in answered) else None,
+        "avg_jev_concise":     round(sum(j for j in [r.get("jev_conciseness") for r in answered] if j is not None) / max(1, sum(1 for r in answered if r.get("jev_conciseness") is not None)), 2) if any(r.get("jev_conciseness") is not None for r in answered) else None,
+        "avg_jev_focus":       round(sum(j for j in [r.get("jev_core_focus") for r in answered] if j is not None) / max(1, sum(1 for r in answered if r.get("jev_core_focus") is not None)), 2) if any(r.get("jev_core_focus") is not None for r in answered) else None,
+        "avg_jev_depth":       round(sum(j for j in [r.get("jev_legal_depth") for r in answered] if j is not None) / max(1, sum(1 for r in answered if r.get("jev_legal_depth") is not None)), 2) if any(r.get("jev_legal_depth") is not None for r in answered) else None,
     }
 
 
@@ -1129,17 +1342,59 @@ def save_xlsx(results: list[dict[str, Any]], summary: dict[str, Any], path: Path
     print(f"Đã lưu XLSX: {path}")
 
 
+def save_md(results: list[dict[str, Any]], summary: dict[str, Any], path: Path) -> None:
+    """Save evaluation summary and details as a formatted Markdown report."""
+    lines = [
+        "# Báo Cáo Đánh Giá Chatbot & Prompt Evaluation (CCMG)",
+        f"\n**Thời gian:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ",
+        f"**Tổng số câu hỏi:** {summary.get('total_questions', 0)}  ",
+        f"**Thành công:** {summary.get('success_count', 0)}  ",
+        f"**Độ chính xác đáp án (Accuracy):** {summary.get('answer_accuracy_pct', 0)}%  ",
+        f"**Đúng/Sai (TF Accuracy):** {summary.get('tf_accuracy', 0)}%  ",
+        f"**Trắc nghiệm (MCQ Accuracy):** {summary.get('mc_accuracy', 0)}%  ",
+        f"**Điểm Reasoning trung bình:** {summary.get('avg_reasoning_score_pct', 0)}%  ",
+        f"**Độ phủ thuật ngữ (Term Score):** {summary.get('avg_term_score_pct', 0)}%  \n",
+        "## Bảng Chi Tiết Kết Quả\n",
+        "| STT | Chuyên đề | Câu hỏi | Đáp án Chuẩn | Đáp án Chatbot | Kết quả | Điểm Reasoning | Lỗi |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        q_clean = (r.get("question") or "").replace("\n", " ")[:60]
+        gt_disp = r.get("gt_letter") or r.get("gt_correct_answer", "")
+        cb_disp = r.get("cb_letter") or (r.get("chatbot_answer", "")[:20] if r.get("chatbot_answer") else "")
+        verdict_disp = r.get("answer_verdict", "")
+        lines.append(
+            f"| {r.get('stt', '')} | {r.get('sheet_name', '')} | {q_clean}... | "
+            f"`{gt_disp}` | `{cb_disp}` | "
+            f"{verdict_disp} | {r.get('reasoning_score', 0)}% | {r.get('error') or '-'} |"
+        )
+    path.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Đã lưu Markdown: {path}")
+
+
 # ─── Main ──────────────────────────────────────────────────────────────────────
 
 async def main():
-    parser = argparse.ArgumentParser(description="CCMG Chatbot Evaluation v2")
+    parser = argparse.ArgumentParser(description="CCMG Chatbot Evaluation Runner v3")
+    parser.add_argument(
+        "--input", "-i", type=str, default=None,
+        help="Đường dẫn file đầu vào (.xlsx, .csv, hoặc .json). Mặc định: auto-detect",
+    )
+    parser.add_argument(
+        "--mode", "-m", type=str, choices=["auto", "direct", "api"], default="auto",
+        help="Chế độ chạy: auto (tự phát hiện), direct (chạy thẳng LegalAgent trong tiến trình), api (gọi REST API)",
+    )
+    parser.add_argument(
+        "--cd", type=str, default=None,
+        help="Tên chuyên đề nếu dùng dataset standardized (VD: CD1, CD2...)",
+    )
     parser.add_argument(
         "--max", type=int, default=None,
         help="Số câu hỏi tối đa để chạy thử (mặc định: chạy tất cả)",
     )
     parser.add_argument(
         "--sheet", type=int, action="append", dest="sheets", default=None,
-        help="Chỉ đánh giá sheet có index này (có thể dùng nhiều lần, VD: --sheet 0 --sheet 1)",
+        help="Chỉ đánh giá sheet có index này (cho file Excel)",
     )
     parser.add_argument(
         "--sheets", type=int, nargs="+", dest="sheets_list", default=None,
@@ -1149,6 +1404,10 @@ async def main():
         "--top-k", type=int, default=DEFAULT_TOP_K,
         help=f"Số lượng sources tối đa lấy từ API (mặc định: {DEFAULT_TOP_K})",
     )
+    parser.add_argument(
+        "--jev", action="store_true", default=False,
+        help="Kích hoạt chấm điểm chất lượng bằng Jev AI (Conciseness, Focus, Legal Depth)",
+    )
     args = parser.parse_args()
 
     # Resolve sheet indices
@@ -1157,41 +1416,42 @@ async def main():
     elif args.sheets_list is not None:
         sheet_indices = args.sheets_list
     else:
-        sheet_indices = None  # all sheets
+        sheet_indices = None
+
+    # Resolve input path
+    input_path = None
+    if args.input:
+        input_path = Path(args.input)
+    elif args.cd:
+        cand = Path(__file__).parent.parent / "data" / "qa_dataset" / "standardized" / f"{args.cd.upper()}_structured.csv"
+        if cand.exists():
+            input_path = cand
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     json_path = OUTPUT_DIR / f"ccmg_eval_results_{timestamp}.json"
     xlsx_path = OUTPUT_DIR / f"ccmg_eval_results_{timestamp}.xlsx"
+    md_path   = OUTPUT_DIR / f"ccmg_eval_results_{timestamp}.md"
 
     sheet_str = f"sheets={sheet_indices}" if sheet_indices is not None else "all"
     print("=" * 65)
-    print("  CCMG Chatbot Evaluation Runner v2")
+    print("  CCMG Chatbot Evaluation Runner v3")
     print("=" * 65)
-    print(f"  API:       {API_BASE}")
-    print(f"  Excel:     {EXCEL_PATH}")
+    print(f"  Chế độ:    {args.mode}")
+    print(f"  Đầu vào:   {input_path or 'Auto-detect'}")
     print(f"  Output:    {OUTPUT_DIR}")
     print(f"  Sheets:    {sheet_str}")
     print(f"  Top K:     {args.top_k}")
     print(f"  Max:       {args.max or 'Tất cả'}")
     print("=" * 65 + "\n")
 
-    # Health check
-    try:
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(f"{API_BASE}/health", timeout=10)
-            health = resp.json()
-            qdrant = health.get("qdrant_status", "unknown")
-            mongo  = health.get("mongodb_status", "unknown")
-            print(f"Backend: Qdrant={qdrant}, MongoDB={mongo}\n")
-    except Exception as exc:
-        print(f"Không kết nối được backend: {exc}")
-        print("Vui lòng chạy: uvicorn app.main:app --reload\n")
-
-    t0      = time.perf_counter()
+    t0 = time.perf_counter()
     results = await run_evaluation(
+        input_path=input_path,
         max_questions=args.max,
         sheet_indices=sheet_indices,
         top_k=args.top_k,
+        mode=args.mode,
+        eval_jev=args.jev,
     )
     elapsed = round(time.perf_counter() - t0, 1)
 
@@ -1210,14 +1470,24 @@ async def main():
     print(f"  Trích dẫn TT đúng: {summary.get('full_term_count', 0)}/{summary.get('term_evaluated', 0)} "
           f"({summary.get('term_accuracy_pct', 0)}%)")
     print(f"  Điểm TT TB:   {summary.get('avg_term_score_pct', 0)}%")
+    if summary.get("hit_rate_pct") is not None:
+        print("\n  --- THANG ĐO TRUY XUẤT (RETRIEVAL METRICS) ---")
+        print(f"  Hit Rate@{args.top_k}:            {summary.get('hit_rate_pct')}%")
+        print(f"  Retrieval Recall@{args.top_k}:    {summary.get('retrieval_recall_pct')}%")
+        print(f"  Retrieval Precision@{args.top_k}: {summary.get('retrieval_precision_pct')}%")
+        print("  --- THANG ĐO TRÍCH DẪN (CITATION METRICS) ---")
+        print(f"  Citation Precision:       {summary.get('citation_precision_pct')}%")
+        print(f"  Citation Recall:          {summary.get('citation_recall_pct')}%")
+        print(f"  Citation F1-Score:        {summary.get('citation_f1_pct')}%")
     if summary.get("per_sheet"):
-        print("  Chi tiết theo sheet:")
+        print("  Chi tiết theo nhóm:")
         for name, s in summary["per_sheet"].items():
             print(f"    {name[:40]}: {s['correct']}/{s['total']} ({s['acc']}%)")
 
     save_json(results, summary, json_path)
     save_xlsx(results, summary, xlsx_path)
-    print("\nHoàn tất!")
+    save_md(results, summary, md_path)
+    print("\nHoàn tất đánh giá!")
 
 
 # ─── Unit tests (pytest) ───────────────────────────────────────────────────────

@@ -125,7 +125,7 @@ def lookup_exact_article(
 
     Args:
         law_id: Mã định danh văn bản luật (VD: "LKDBDS2023", "LNO2023", "LDD2024_SDBS",
-                "LDS2015", "LXD2014", "LCRT2022", "LTHUETNCN2007").
+                "LDS2015", "LXD2014", "LCRT2022", "LTHUETNCN2024").
         article_no: Số điều cần tra (VD: 5, 19, 76).
         clause_no: Số khoản cụ thể nếu cần (VD: 1, 2, 3). Bỏ trống để lấy toàn bộ điều.
         point_letter: Ký hiệu điểm nếu cần (VD: "a", "b", "c", "đ"). Bỏ trống để lấy toàn bộ khoản.

@@ -59,7 +59,16 @@ class EmbeddingService:
         return "cpu"
 
     def _load_model(self):
-        """Load SentenceTransformer model."""
+        """Load SentenceTransformer model or GeminiEmbedder."""
+        if self.settings.embedding_model == "gemini-api":
+            try:
+                from app.services.gemini_embedder import GeminiEmbedder
+                logger.info("Using GeminiEmbedder (768-dim API) for EmbeddingService")
+                return GeminiEmbedder()
+            except Exception as e:
+                logger.error(f"Failed to load GeminiEmbedder: {e}")
+                raise
+
         try:
             from sentence_transformers import SentenceTransformer
 
@@ -98,7 +107,9 @@ class EmbeddingService:
             show_progress_bar=len(texts) > 50,
             normalize_embeddings=True
         )
-        return embeddings.tolist()
+        if hasattr(embeddings, "tolist"):
+            return embeddings.tolist()
+        return list(embeddings)
 
     def encode_single(self, text: str) -> List[float]:
         """

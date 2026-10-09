@@ -3,10 +3,10 @@ import threading
 
 
 CHAT_SEARCH_TYPE = "hybrid"
-CHAT_TOP_K = 8
+CHAT_TOP_K = 15
 SCORE_DROP_MARGIN_COSINE = 0.20
 SCORE_DROP_MARGIN_RERANK = 1.5
-ABSOLUTE_MIN_SCORE = 0.55
+ABSOLUTE_MIN_SCORE = 0.0
 MIN_KEEP_DOCS = 5
 GRADE_TOP1_MIN_COSINE = 0.70
 GRADE_TOP1_MIN_RERANK = 4.5
@@ -21,9 +21,9 @@ HISTORY_SUMMARY_MAX_LINE_CHARS = 200
 WEB_MAX_TEXT_BLOCKS = 4
 WEB_MAX_BLOCK_CHARS = 320
 MAX_CONTEXT_DOCS_BY_TYPE = {
-    "lookup": 4,
-    "concept": 4,
-    "qa": 5,
+    "lookup": 6,
+    "concept": 6,
+    "qa": 7,
 }
 MAX_DOC_CHARS_BY_TYPE = {
     "lookup": 900,

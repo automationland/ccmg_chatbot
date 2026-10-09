@@ -195,3 +195,65 @@ class TestClassifyLLMExtraction:
         result = fn(_make_state("Điều 5 Luật Nhà ở quy định gì?"))
         assert result["query_type"] == "lookup"
         assert result["search_params"]["law_id"] == "LNO2023"
+
+
+# ─── Overview intent (tư vấn chung / tổng quan) ───────────────────────────────
+
+class TestClassifyOverview:
+    @pytest.mark.parametrize("query", [
+        "tư vấn cho tôi về các luật nhà đất",
+        "Tổng quan Luật Kinh doanh bất động sản 2023",
+        "giới thiệu về luật đất đai",
+        "Làm môi giới bất động sản cần nắm những luật nào?",
+        "Luật Nhà ở 2023 gồm những nội dung gì?",
+        "tìm hiểu về các luật thuế liên quan đến bất động sản",
+        "khái quát pháp luật về đất đai",
+        "tôi muốn tìm hiểu về luật xây dựng",
+    ])
+    def test_overview_queries(self, query):
+        llm = MagicMock()
+        result = _build_classify_query(llm)(_make_state(query))
+        assert result["query_type"] == "overview"
+        assert result["search_params"]["law_ids"]
+        llm.invoke.assert_not_called()
+
+    @pytest.mark.parametrize("query, expected", [
+        ("Điều kiện chuyển nhượng quyền sử dụng đất là gì?", "concept"),
+        ("Điều 9 Luật Kinh doanh bất động sản quy định gì?", "lookup"),
+        ("Thuế thu nhập cá nhân khi bán nhà là bao nhiêu %?", "concept"),
+        ("Tư vấn giúp tôi thủ tục sang tên sổ đỏ", "concept"),
+        ("Người mua nhà ở hình thành trong tương lai có quyền gì?", "concept"),
+        ("Tìm hiểu về thời hạn sử dụng đất nông nghiệp", "concept"),
+        ("Di sản thừa kế theo Bộ luật Dân sự 2015 bao gồm những gì", "concept"),
+        ("Theo Luật KDBĐS 2023, tỷ lệ vốn chủ sở hữu? A. 10% B. 15% C. 20% D. 25%", "qa"),
+        ("Xin chào bạn", "greeting"),
+    ])
+    def test_non_overview_queries(self, query, expected):
+        result = _build_classify_query(_fake_llm("concept"))(_make_state(query))
+        assert result["query_type"] == expected
+
+    def test_nha_dat_resolves_core_laws(self):
+        result = _build_classify_query(MagicMock())(_make_state("tư vấn cho tôi về các luật nhà đất"))
+        assert result["search_params"]["law_ids"] == ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]
+
+    def test_broker_topic_resolves_core_laws(self):
+        result = _build_classify_query(MagicMock())(_make_state("Làm môi giới cần nắm những luật nào?"))
+        assert result["search_params"]["law_ids"] == ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]
+
+    def test_tax_topic_resolves_tax_laws(self):
+        result = _build_classify_query(MagicMock())(_make_state("tổng quan về thuế khi giao dịch nhà đất"))
+        assert result["search_params"]["law_ids"] == [
+            "LTHUETNCN2024", "LTHUETNDN2025", "LTHUEGTGT2024", "LTHUESDDPHINONGNGHIEP2024",
+        ]
+
+    def test_named_laws_resolve_to_qdrant_ids(self):
+        result = _build_classify_query(MagicMock())(
+            _make_state("giới thiệu Luật Nhà ở và Luật Đầu tư")
+        )
+        assert result["search_params"]["law_ids"] == ["LNO2023", "LDT2025"]
+
+    def test_llm_fallback_overview_label(self):
+        """No legal keyword → LLM tier; 'overview' label routes to overview."""
+        result = _build_classify_query(_fake_llm("overview"))(_make_state("mình mới vào nghề, nên bắt đầu từ đâu?"))
+        assert result["query_type"] == "overview"
+        assert result["search_params"]["law_ids"] == ["LKDBDS2023", "LNO2023", "LDD2024", "LDS2015"]

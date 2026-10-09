@@ -2,8 +2,8 @@
 from dataclasses import dataclass
 from typing import Optional
 
-LAW_MCQ_COLLECTION = "law_mcq_collection"
-LAW_CONCEPT_COLLECTION = "law_concept_collection"
+LAW_MCQ_COLLECTION = None
+LAW_CONCEPT_COLLECTION = None
 MCQ_CONCEPT_SPARSE_VECTOR = "bm25"
 
 

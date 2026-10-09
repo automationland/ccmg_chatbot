@@ -17,7 +17,10 @@ def _invoke_llm_with_limit(llm: BaseChatModel, messages: list[dict[str, str]], m
 
     try:
         if "google" in class_name or "gemini" in class_name:
-            llm_to_call = llm.bind(max_output_tokens=max_tokens)
+            # Gemini counts thinking tokens in max_output_tokens: add the thinking budget so the
+            # answer itself is not cut off (gemini-3.x with 1200 tokens returned ~190 chars).
+            thinking = getattr(llm, "thinking_budget", None) or 0
+            llm_to_call = llm.bind(max_output_tokens=max_tokens + max(thinking, 0))
         elif "openai" in class_name:
             llm_to_call = llm.bind(max_tokens=max_tokens)
         elif "ollama" in class_name:
@@ -31,14 +34,12 @@ def _invoke_llm_with_limit(llm: BaseChatModel, messages: list[dict[str, str]], m
 
 def _answer_token_limit(query_type: str) -> int:
     if query_type == "greeting":
-        return 120
-    if query_type == "lookup":
-        return 320
-    if query_type == "concept":
-        return 420
-    if query_type == "qa":
-        return 650
-    return 320
+        return 200
+    if query_type in {"lookup", "concept"}:
+        return 1200
+    if query_type in {"qa", "overview"}:
+        return 1500
+    return 1024
 
 
 def _log_llm_usage(response: Any, node_name: str) -> None:

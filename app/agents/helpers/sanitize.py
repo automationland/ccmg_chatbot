@@ -44,6 +44,11 @@ def _sanitize_web_source_phrasing(answer: str) -> str:
     return sanitized.strip()
 
 
+def _in_table_row(text: str, pos: int) -> bool:
+    line_start = text.rfind("\n", 0, pos) + 1
+    return text[line_start:pos].lstrip().startswith("|")
+
+
 def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     if not answer:
         return answer
@@ -53,48 +58,41 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     text = re.sub(r"^\s*\d+\.\s*\n+(?=\*\*)", "", text)
     text = re.sub(r"^\s*\d+\.\s*\n+(?=\S)", "", text)
 
+    # LLM đôi khi chép tiêu đề mục "🔷 ..." của system prompt vào câu trả lời
+    text = re.sub(r"^[ \t]*🔷[^\n]*\n*", "", text, flags=re.MULTILINE)
+
     text = re.sub(r"\[([^\]]*)\]\(\s*https?://[^)]+\)", r"\1", text)
     text = re.sub(r"\[\s*\]\(\s*https?://[^)]+\)", "", text)
     text = re.sub(r"https?://[^\s)\]>\"']+", "", text)
 
-    text = re.sub(r"([^\n])📌", r"\1\n\n📌", text)
-    text = re.sub(r"([^\n])💡", r"\1\n\n💡", text)
+    # Đảm bảo emoji và tiêu đề khối chuẩn dính liền trên cùng 1 dòng
+    text = re.sub(r"🎯\s*\n+\s*(\*\*Kết luận trọng tâm\b)", r"🎯 \1", text, flags=re.IGNORECASE)
+    text = re.sub(r"📌\s*\n+\s*(\*\*Căn cứ pháp lý\b)", r"📌 \1", text, flags=re.IGNORECASE)
+    text = re.sub(r"💡\s*\n+\s*(\*\*Phân tích chuyên sâu\b)", r"💡 \1", text, flags=re.IGNORECASE)
+    text = re.sub(r"⚠️\s*\n+\s*(\*\*Lưu ý thực tiễn & Bẫy thi\b)", r"⚠️ \1", text, flags=re.IGNORECASE)
 
-    text = re.sub(r"(?<!\n)---(?=\s)", r"\n\n---", text)
-    text = re.sub(r"---\s*([^\n\r])", r"---\n\n\1", text)
+    # Đảm bảo trước mỗi khối có đúng khoảng cách 2 dòng trống (\n\n)
+    text = re.sub(r"([^\n])\s*(🎯\s*\*\*Kết luận trọng tâm\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
+    text = re.sub(r"([^\n])\s*(📌\s*\*\*Căn cứ pháp lý\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
+    text = re.sub(r"([^\n])\s*(💡\s*\*\*Phân tích chuyên sâu\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
+    text = re.sub(r"([^\n])\s*(⚠️\s*\*\*Lưu ý thực tiễn & Bẫy thi\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
 
-    if query_type == "qa":
-        text = re.sub(
-            r"(\[[A-D]\])\s*(\*\*Căn cứ pháp lý:\*\*|Căn cứ pháp lý:)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"(\*\*Căn cứ pháp lý:\*\*|Căn cứ pháp lý:)\s*📌",
-            r"\1\n\n📌", text, flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"([^\n])\s*(\*\*Giải thích:\*\*)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"([\.\!\?])\s+(Giải thích:)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"([^\n])\s*(\*\*Tại sao các đáp án khác sai:\*\*)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"([\.\!\?])\s+(Tại sao các đáp án khác sai:)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
+    # Giữ bullet point và tiêu đề con cùng nằm trên 1 dòng
+    # Chỉ nối khi dòng trên là ký hiệu bullet đứng một mình ("-", "*", "•"). Trước đây "[*-•]" là một
+    # KHOẢNG ký tự (gần như mọi chữ) nên tiêu đề in đậm "**1. Quyền...**" bị dính vào cuối dòng trước.
+    text = re.sub(r"(^[ \t]*[*\-•])[ \t]*\n+[ \t]*(\*\*)", r"\1 \2", text, flags=re.MULTILINE)
 
-    if query_type in {"lookup", "concept"}:
-        text = re.sub(
-            r"([^\n])\s*(\*\*(?:Trả lời ngắn gọn|Chi tiết phân tích|Quyền cụ thể|Nghĩa vụ cụ thể|"
-            r"Phân tích thực tiễn|Khuyến nghị)\b[^*\n]*\*\*)",
-            r"\1\n\n\2", text, flags=re.IGNORECASE,
-        )
+    # Tách đường kẻ ngang "---" thành khối riêng, trừ dòng phân cách của bảng markdown "|---|---|"
+    text = re.sub(
+        r"(?<!\n)---(?=\s)",
+        lambda m: m.group(0) if _in_table_row(m.string, m.start()) else "\n\n---",
+        text,
+    )
+    text = re.sub(
+        r"---\s*([^\n\r])",
+        lambda m: m.group(0) if _in_table_row(m.string, m.start()) else f"---\n\n{m.group(1)}",
+        text,
+    )
 
     text = re.sub(r"\n{3,}", "\n\n", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -108,10 +106,5 @@ def _append_disclaimer(answer: str, query_type: str) -> str:
     if "QBroker AI" in answer:
         return answer
 
-    disclaimer = (
-        "\n\n---\n\n"
-        "Trên đây là kết quả tra cứu của Q-Broker AI để bạn tham khảo. "
-        "Xin lưu ý rằng nội dung này không phải là tư vấn pháp lý, "
-        "không thay thế tư vấn của luật sư."
-    )
+    disclaimer = "\n\n---\n\nThông tin tham khảo từ Q-Broker AI, không thay thế tư vấn của luật sư."
     return answer + disclaimer

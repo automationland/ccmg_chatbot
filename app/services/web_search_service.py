@@ -11,7 +11,7 @@ from typing import Any, Deque
 
 import serpapi
 try:
-    from tavily import TavilyClient
+    from tavily import TavilyClient 
 except Exception:  # pragma: no cover - optional dependency at runtime
     TavilyClient = None
 
