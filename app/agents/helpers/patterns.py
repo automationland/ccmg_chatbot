@@ -125,7 +125,8 @@ _FOLLOWUP_REF_PATTERNS = re.compile(
     r"\b("
     r"nó|đó|này|kia|ấy|như vậy|vậy|trên|dưới|tiếp theo|còn lại|thế còn|"
     r"ý trước|nội dung trên|quy định này|trường hợp này|trường hợp đó|"
-    r"họ|ông ấy|bà ấy|việc đó|điều đó"
+    r"họ|ông ấy|bà ấy|việc đó|điều đó|"
+    r"^còn|thì sao|rõ hơn|chi tiết hơn|cụ thể hơn|ý thứ|ví dụ"
     r")\b",
     re.IGNORECASE,
 )

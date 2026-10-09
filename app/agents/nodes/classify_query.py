@@ -175,6 +175,12 @@ def _build_classify_query(llm: BaseChatModel):
                 "is_followup": is_context_dependent_followup,
             }
 
+        # Câu nối tiếp ("giải thích rõ hơn ý thứ 2") không có từ khóa luật — LLM không thấy
+        # lịch sử nên hay xếp nhầm general_chat; giữ ở concept để rewrite_query dùng ngữ cảnh.
+        if has_history and has_followup_ref:
+            logger.info(f"[classify:regex] type=concept | is_followup=True (followup ref) | query='{query[:80]}'")
+            return {"query_type": "concept", "search_params": {}, "is_followup": True}
+
         # ── Tầng 2: LLM fallback — concept vs general_chat ───────────────
         try:
             response = llm.invoke([{
