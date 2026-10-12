@@ -5,7 +5,8 @@ services:
       dockerfile: Dockerfile
     container_name: ccmg-backend
     ports:
-      - "8000:8000"
+      # Server dùng chung: đặt BACKEND_PORT trong .env nếu cổng 8000 đã bị chiếm
+      - "${BACKEND_PORT:-8000}:8000"
     env_file:
       - .env
     volumes:
