@@ -420,15 +420,15 @@ Chương (Chapter) > Mục (Section) > Điều (Article) > Khoản (Clause) > Đ
 
 ## 5. Services Layer
 
-| Service                 | File                      | Chức năng                                                                                                                                       |
-| ----------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **EmbeddingService**    | `embedding_service.py`    | Load SentenceTransformer `minhquan6203/paraphrase-vietnamese-law` (768-dim). Auto-detect CUDA/CPU via `EMBEDDING_DEVICE`. Lazy load, singleton. |
-| **QdrantManager**       | `qdrant_service.py`       | Quản lý Qdrant: tạo collection (dense 768-dim + sparse BM25 + ColBERT), index chunks, hybrid search, scroll by filter.                          |
-| **SearchService**       | `search_service.py`       | Wrapper trên QdrantManager → `SearchResponse` với `DocumentChunk[]`. Hỗ trợ `search()` và `lookup_by_filter()`.                                 |
-| **ChatHistoryService**  | `chat_history_service.py` | CRUD session MongoDB: `ensure_session()`, `create_session()`, `get_messages()`, `add_message()`, `delete_session()`.                            |
-| **LawIngestionService** | `law_ingest_service.py`   | Pipeline: DOCX → `LawChunker` → chunks JSON → embed → upload Qdrant.                                                                            |
-| **RAGService**          | `rag_service.py`          | Legacy RAG (retrieve + generate). Chat hiện tại dùng `LegalAgent` thay thế.                                                                     |
-| **HealthService**       | `health_service.py`       | Kiểm tra kết nối Qdrant + MongoDB.                                                                                                              |
+| Service                 | File                      | Chức năng                                                                                                              |
+| ----------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **EmbeddingService**    | `embedding_service.py`    | Load SentenceTransformer `BAAI/bge-m3` (768-dim). Auto-detect CUDA/CPU via `EMBEDDING_DEVICE`. Lazy load, singleton.   |
+| **QdrantManager**       | `qdrant_service.py`       | Quản lý Qdrant: tạo collection (dense 768-dim + sparse BM25 + ColBERT), index chunks, hybrid search, scroll by filter. |
+| **SearchService**       | `search_service.py`       | Wrapper trên QdrantManager → `SearchResponse` với `DocumentChunk[]`. Hỗ trợ `search()` và `lookup_by_filter()`.        |
+| **ChatHistoryService**  | `chat_history_service.py` | CRUD session MongoDB: `ensure_session()`, `create_session()`, `get_messages()`, `add_message()`, `delete_session()`.   |
+| **LawIngestionService** | `law_ingest_service.py`   | Pipeline: DOCX → `LawChunker` → chunks JSON → embed → upload Qdrant.                                                   |
+| **RAGService**          | `rag_service.py`          | Legacy RAG (retrieve + generate). Chat hiện tại dùng `LegalAgent` thay thế.                                            |
+| **HealthService**       | `health_service.py`       | Kiểm tra kết nối Qdrant + MongoDB.                                                                                     |
 
 ### 5.1 Hybrid Search Pipeline
 
@@ -595,7 +595,7 @@ MONGODB_CHAT_COLLECTION=chat_sessions
 MONGODB_TIMEOUT_MS=5000
 
 # ==================== Embedding ====================
-EMBEDDING_MODEL=minhquan6203/paraphrase-vietnamese-law
+EMBEDDING_MODEL=BAAI/bge-m3
 EMBEDDING_DEVICE=cuda               # cuda | cpu (auto-fallback nếu CUDA không khả dụng)
 EMBEDDING_BATCH_SIZE=16
 
@@ -650,16 +650,16 @@ pip install -r requirements-backend.txt
 
 ## 10. Tech Stack
 
-| Layer         | Công nghệ                                                       | Vai trò                                               |
-| ------------- | --------------------------------------------------------------- | ----------------------------------------------------- |
-| **Backend**   | FastAPI + Uvicorn                                               | REST API, async                                       |
-| **Agent**     | LangGraph (StateGraph)                                          | Orchestration: classify → retrieve → grade → generate |
-| **LLM**       | Gemini / OpenAI / Ollama                                        | Sinh câu trả lời, rewrite query, summarize history    |
-| **Embedding** | SentenceTransformers (`minhquan6203/paraphrase-vietnamese-law`) | 768-dim dense vectors cho văn bản luật VN             |
-| **Vector DB** | Qdrant Cloud                                                    | Dense + Sparse BM25 + ColBERT hybrid search           |
-| **Database**  | MongoDB Atlas                                                   | Chat sessions, LangGraph checkpointer                 |
-| **UI**        | Streamlit                                                       | Giao diện web (Chat, Search, Data Management)         |
-| **Chunking**  | Custom `LawChunker`                                             | Tách văn bản luật theo cấu trúc pháp điển             |
+| Layer         | Công nghệ                            | Vai trò                                               |
+| ------------- | ------------------------------------ | ----------------------------------------------------- |
+| **Backend**   | FastAPI + Uvicorn                    | REST API, async                                       |
+| **Agent**     | LangGraph (StateGraph)               | Orchestration: classify → retrieve → grade → generate |
+| **LLM**       | Gemini / OpenAI / Ollama             | Sinh câu trả lời, rewrite query, summarize history    |
+| **Embedding** | SentenceTransformers (`BAAI/bge-m3`) | 768-dim dense vectors cho văn bản luật VN             |
+| **Vector DB** | Qdrant Cloud                         | Dense + Sparse BM25 + ColBERT hybrid search           |
+| **Database**  | MongoDB Atlas                        | Chat sessions, LangGraph checkpointer                 |
+| **UI**        | Streamlit                            | Giao diện web (Chat, Search, Data Management)         |
+| **Chunking**  | Custom `LawChunker`                  | Tách văn bản luật theo cấu trúc pháp điển             |
 
 ---
 
@@ -667,18 +667,18 @@ pip install -r requirements-backend.txt
 
 ### 11.1 Naming Convention
 
-| Đối tượng | Quy tắc | Ví dụ |
-| --- | --- | --- |
-| **File / module** | `snake_case.py` | `legal_agent.py`, `search_service.py`, `law_chunker.py` |
-| **Class** | `PascalCase` | `LegalAgent`, `SearchService`, `QdrantManager`, `ChatHistoryService` |
-| **Function / method** | `snake_case` | `process_message()`, `ensure_session()`, `get_search_service()` |
-| **Biến** | `snake_case` | `session_id`, `retrieved_docs`, `top_k` |
-| **Hằng số** | `UPPER_SNAKE_CASE` | `CHAT_TOP_K`, `GRADE_TOP1_MIN`, `HISTORY_MAX_MESSAGES` |
-| **Pydantic model** | `PascalCase` | `ChatRequest`, `ChatResponse`, `DocumentChunk` |
-| **Router prefix** | `kebab-case` trong URL | `/chat/`, `/search/`, `/data/chunk-law` |
-| **Test file** | `test_<module>.py` | `test_chat_api.py`, `test_legal_agent.py` |
-| **Test function** | `test_<mô_tả_hành_vi>` | `test_process_message_generates_session_and_returns_sources` |
-| **Private / internal** | Prefix `_` | `_prewarm()`, `_init_checkpointer()`, `_legal_agent_instance` |
+| Đối tượng              | Quy tắc                | Ví dụ                                                                |
+| ---------------------- | ---------------------- | -------------------------------------------------------------------- |
+| **File / module**      | `snake_case.py`        | `legal_agent.py`, `search_service.py`, `law_chunker.py`              |
+| **Class**              | `PascalCase`           | `LegalAgent`, `SearchService`, `QdrantManager`, `ChatHistoryService` |
+| **Function / method**  | `snake_case`           | `process_message()`, `ensure_session()`, `get_search_service()`      |
+| **Biến**               | `snake_case`           | `session_id`, `retrieved_docs`, `top_k`                              |
+| **Hằng số**            | `UPPER_SNAKE_CASE`     | `CHAT_TOP_K`, `GRADE_TOP1_MIN`, `HISTORY_MAX_MESSAGES`               |
+| **Pydantic model**     | `PascalCase`           | `ChatRequest`, `ChatResponse`, `DocumentChunk`                       |
+| **Router prefix**      | `kebab-case` trong URL | `/chat/`, `/search/`, `/data/chunk-law`                              |
+| **Test file**          | `test_<module>.py`     | `test_chat_api.py`, `test_legal_agent.py`                            |
+| **Test function**      | `test_<mô_tả_hành_vi>` | `test_process_message_generates_session_and_returns_sources`         |
+| **Private / internal** | Prefix `_`             | `_prewarm()`, `_init_checkpointer()`, `_legal_agent_instance`        |
 
 ### 11.2 Import Ordering
 
@@ -759,6 +759,7 @@ HTTPException (FastAPI built-in)
 ```
 
 **Quy tắc:**
+
 - **Router layer:** Catch `ChatError` → trả `HTTPException` với `status_code` và `user_message` an toàn cho client. Catch `Exception` → trả HTTP 500 generic.
 - **Service/Agent layer:** Raise `ChatError` subclass kèm log. Không raise `HTTPException` trực tiếp.
 - `ChatError` có field `user_message` riêng (không lộ internal error detail cho client).
@@ -836,15 +837,15 @@ tests/
 
 ### 12.2 Test Convention
 
-| Quy tắc | Chi tiết |
-| --- | --- |
-| File naming | `test_<module_hoặc_feature>.py` |
-| Function naming | `test_<hành_vi_cụ_thể>` — mô tả rõ kỳ vọng |
-| Fixture scope | `module` cho integration (Qdrant client), mặc định `function` cho unit |
-| Mock strategy | **Không dùng `unittest.mock.patch`** — dùng `monkeypatch` (pytest built-in) để inject fake class/function |
-| Fake pattern | Tạo `FakeXxx` class (in-memory) thay thế real dependency |
-| Test client | `fastapi.testclient.TestClient(app)` cho API tests |
-| DI override | `app.dependency_overrides[get_xxx] = lambda: FakeXxx()` → clear sau test |
+| Quy tắc         | Chi tiết                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| File naming     | `test_<module_hoặc_feature>.py`                                                                           |
+| Function naming | `test_<hành_vi_cụ_thể>` — mô tả rõ kỳ vọng                                                                |
+| Fixture scope   | `module` cho integration (Qdrant client), mặc định `function` cho unit                                    |
+| Mock strategy   | **Không dùng `unittest.mock.patch`** — dùng `monkeypatch` (pytest built-in) để inject fake class/function |
+| Fake pattern    | Tạo `FakeXxx` class (in-memory) thay thế real dependency                                                  |
+| Test client     | `fastapi.testclient.TestClient(app)` cho API tests                                                        |
+| DI override     | `app.dependency_overrides[get_xxx] = lambda: FakeXxx()` → clear sau test                                  |
 
 ### 12.3 Mock & Fake Pattern
 
@@ -892,6 +893,7 @@ pytest tests/ --cov=app --cov-report=term-missing
 ```
 
 **Lưu ý:**
+
 - Unit tests (`test_chat_api.py`, `test_legal_agent.py`, `test_chat_history_service.py`) **không cần** external service (Qdrant, MongoDB, LLM).
 - Integration tests (`test_qdrant_filter.py`) **cần** Qdrant chạy + data ingest sẵn.
 - Test dependencies: `pytest`, `httpx`, `pytest-asyncio` (đã có trong `requirements.txt`).
@@ -952,11 +954,11 @@ docker run -d --name ccmg-backend -p 8000:8000 --env-file .env ccmg-backend:late
 
 ### 13.4 Quy tắc quan trọng
 
-| Quy tắc | Chi tiết |
-| --- | --- |
-| **Session ID format** | MongoDB ObjectId — chuỗi 24 ký tự hex. UUID format **sẽ bị reject** bởi MongoDB layer. |
-| **Chunk ID format** | `{law_id}-D{article_no}[-K{clause_no}[-{point_letter}]]` — VD: `LDD2024-D2-K1` |
-| **Point ID trên Qdrant** | `UUID5(chunk_id)` — idempotent, không trùng lặp khi re-upload. |
-| **Embedding model** | `minhquan6203/paraphrase-vietnamese-law` (768-dim) — **không** đổi model mà không re-embed toàn bộ data. |
-| **LLM swap** | Chỉ cần đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code. |
-| **Singleton services** | Dùng `@lru_cache()` — **không** tạo instance mới trong mỗi request (trừ stateless pipeline). |
+| Quy tắc                  | Chi tiết                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| **Session ID format**    | MongoDB ObjectId — chuỗi 24 ký tự hex. UUID format **sẽ bị reject** bởi MongoDB layer.       |
+| **Chunk ID format**      | `{law_id}-D{article_no}[-K{clause_no}[-{point_letter}]]` — VD: `LDD2024-D2-K1`               |
+| **Point ID trên Qdrant** | `UUID5(chunk_id)` — idempotent, không trùng lặp khi re-upload.                               |
+| **Embedding model**      | `BAAI/bge-m3` (768-dim) — **không** đổi model mà không re-embed toàn bộ data.                |
+| **LLM swap**             | Chỉ cần đổi `LLM_PROVIDER` + `LLM_MODEL` trong `.env`. Không sửa code.                       |
+| **Singleton services**   | Dùng `@lru_cache()` — **không** tạo instance mới trong mỗi request (trừ stateless pipeline). |

@@ -9,6 +9,11 @@ from app.schemas.data import (
     SearchResponse,
     HealthResponse,
 )
+from app.schemas.qa import (
+    QAData,
+    QAQueryV2,
+    QASearchResult,
+)
 
 __all__ = [
     'ChatRequest',
@@ -17,4 +22,7 @@ __all__ = [
     'SearchRequest',
     'SearchResponse',
     'HealthResponse',
+    'QAData',
+    'QAQueryV2',
+    'QASearchResult',
 ]

@@ -5,9 +5,12 @@ services:
       dockerfile: Dockerfile
     container_name: ccmg-backend
     ports:
-      - "8000:8000"
+      # Server dùng chung: đặt BACKEND_PORT trong .env nếu cổng 8000 đã bị chiếm
+      - "${BACKEND_PORT:-8000}:8000"
     env_file:
       - .env
+    volumes:
+      - ./app:/app/app
     restart: unless-stopped
 
   streamlit:
@@ -21,4 +24,22 @@ services:
       - FASTAPI_BACKEND_URL=http://backend:8000
     depends_on:
       - backend
+    volumes:
+      - ./ui:/app/ui
+    restart: unless-stopped
+  
+  # Bộ định tuyến LLM qua tài khoản Cursor — chỉ dùng khi thử nghiệm trên máy dev
+  # (LLM_PROVIDER=9router). Không chạy mặc định; muốn bật thì đặt CURSOR_STATE_DB
+  # trỏ tới state.vscdb của Cursor trên máy đó rồi chạy:
+  #   docker compose --profile router up -d
+  9router:
+    image: decolua/9router:latest
+    container_name: 9router
+    profiles: ["router"]
+    ports:
+      - "20128:20128"
+    depends_on:
+      - backend
+    volumes:
+      - ${CURSOR_STATE_DB:-./cursor-state.vscdb}:/home/node/.config/Cursor/User/globalStorage/state.vscdb:ro
     restart: unless-stopped

@@ -1,0 +1,508 @@
+{
+  "_meta": {
+    "description": "Mapping 63 tỉnh/thành phố cũ (pre-2025) sang 34 tỉnh/thành phố mới (post-01/07/2025)",
+    "source": "Nghị quyết sắp xếp đơn vị hành chính cấp tỉnh 2025",
+    "old_count": 63,
+    "new_count": 34,
+    "generated_at": "2026-04-30"
+  },
+  "mapping": [
+    {
+      "new_code": "01",
+      "new_name": "Thành phố Hà Nội",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "01",
+          "old_name": "Thành phố Hà Nội"
+        }
+      ]
+    },
+    {
+      "new_code": "04",
+      "new_name": "Tỉnh Cao Bằng",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "04",
+          "old_name": "Tỉnh Cao Bằng"
+        }
+      ]
+    },
+    {
+      "new_code": "08",
+      "new_name": "Tỉnh Tuyên Quang",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "02",
+          "old_name": "Tỉnh Hà Giang"
+        },
+        {
+          "old_code": "08",
+          "old_name": "Tỉnh Tuyên Quang"
+        }
+      ]
+    },
+    {
+      "new_code": "11",
+      "new_name": "Tỉnh Điện Biên",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "11",
+          "old_name": "Tỉnh Điện Biên"
+        }
+      ]
+    },
+    {
+      "new_code": "12",
+      "new_name": "Tỉnh Lai Châu",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "12",
+          "old_name": "Tỉnh Lai Châu"
+        }
+      ]
+    },
+    {
+      "new_code": "14",
+      "new_name": "Tỉnh Sơn La",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "14",
+          "old_name": "Tỉnh Sơn La"
+        }
+      ]
+    },
+    {
+      "new_code": "15",
+      "new_name": "Tỉnh Lào Cai",
+      "type": "merge_rename",
+      "note": "Code 15 cũ là Yên Bái, nay đổi tên thành Lào Cai",
+      "old_provinces": [
+        {
+          "old_code": "10",
+          "old_name": "Tỉnh Lào Cai"
+        },
+        {
+          "old_code": "15",
+          "old_name": "Tỉnh Yên Bái"
+        }
+      ]
+    },
+    {
+      "new_code": "19",
+      "new_name": "Tỉnh Thái Nguyên",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "06",
+          "old_name": "Tỉnh Bắc Kạn"
+        },
+        {
+          "old_code": "19",
+          "old_name": "Tỉnh Thái Nguyên"
+        }
+      ]
+    },
+    {
+      "new_code": "20",
+      "new_name": "Tỉnh Lạng Sơn",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "20",
+          "old_name": "Tỉnh Lạng Sơn"
+        }
+      ]
+    },
+    {
+      "new_code": "22",
+      "new_name": "Tỉnh Quảng Ninh",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "22",
+          "old_name": "Tỉnh Quảng Ninh"
+        }
+      ]
+    },
+    {
+      "new_code": "24",
+      "new_name": "Tỉnh Bắc Ninh",
+      "type": "merge_rename",
+      "note": "Code 24 cũ là Bắc Giang, nay đổi tên thành Bắc Ninh",
+      "old_provinces": [
+        {
+          "old_code": "24",
+          "old_name": "Tỉnh Bắc Giang"
+        },
+        {
+          "old_code": "27",
+          "old_name": "Tỉnh Bắc Ninh"
+        }
+      ]
+    },
+    {
+      "new_code": "25",
+      "new_name": "Tỉnh Phú Thọ",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "17",
+          "old_name": "Tỉnh Hoà Bình"
+        },
+        {
+          "old_code": "25",
+          "old_name": "Tỉnh Phú Thọ"
+        },
+        {
+          "old_code": "26",
+          "old_name": "Tỉnh Vĩnh Phúc"
+        }
+      ]
+    },
+    {
+      "new_code": "31",
+      "new_name": "Thành phố Hải Phòng",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "30",
+          "old_name": "Tỉnh Hải Dương"
+        },
+        {
+          "old_code": "31",
+          "old_name": "Thành phố Hải Phòng"
+        }
+      ]
+    },
+    {
+      "new_code": "33",
+      "new_name": "Tỉnh Hưng Yên",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "33",
+          "old_name": "Tỉnh Hưng Yên"
+        },
+        {
+          "old_code": "34",
+          "old_name": "Tỉnh Thái Bình"
+        }
+      ]
+    },
+    {
+      "new_code": "37",
+      "new_name": "Tỉnh Ninh Bình",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "35",
+          "old_name": "Tỉnh Hà Nam"
+        },
+        {
+          "old_code": "36",
+          "old_name": "Tỉnh Nam Định"
+        },
+        {
+          "old_code": "37",
+          "old_name": "Tỉnh Ninh Bình"
+        }
+      ]
+    },
+    {
+      "new_code": "38",
+      "new_name": "Tỉnh Thanh Hóa",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "38",
+          "old_name": "Tỉnh Thanh Hóa"
+        }
+      ]
+    },
+    {
+      "new_code": "40",
+      "new_name": "Tỉnh Nghệ An",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "40",
+          "old_name": "Tỉnh Nghệ An"
+        }
+      ]
+    },
+    {
+      "new_code": "42",
+      "new_name": "Tỉnh Hà Tĩnh",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "42",
+          "old_name": "Tỉnh Hà Tĩnh"
+        }
+      ]
+    },
+    {
+      "new_code": "44",
+      "new_name": "Tỉnh Quảng Trị",
+      "type": "merge_rename",
+      "note": "Code 44 cũ là Quảng Bình, nay đổi tên thành Quảng Trị",
+      "old_provinces": [
+        {
+          "old_code": "44",
+          "old_name": "Tỉnh Quảng Bình"
+        },
+        {
+          "old_code": "45",
+          "old_name": "Tỉnh Quảng Trị"
+        }
+      ]
+    },
+    {
+      "new_code": "46",
+      "new_name": "Thành phố Huế",
+      "type": "keep",
+      "old_provinces": [
+        {
+          "old_code": "46",
+          "old_name": "Tỉnh Thừa Thiên Huế"
+        }
+      ]
+    },
+    {
+      "new_code": "48",
+      "new_name": "Thành phố Đà Nẵng",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "48",
+          "old_name": "Thành phố Đà Nẵng"
+        },
+        {
+          "old_code": "49",
+          "old_name": "Tỉnh Quảng Nam"
+        }
+      ]
+    },
+    {
+      "new_code": "51",
+      "new_name": "Tỉnh Quảng Ngãi",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "51",
+          "old_name": "Tỉnh Quảng Ngãi"
+        },
+        {
+          "old_code": "62",
+          "old_name": "Tỉnh Kon Tum"
+        }
+      ]
+    },
+    {
+      "new_code": "52",
+      "new_name": "Tỉnh Gia Lai",
+      "type": "merge_rename",
+      "note": "Code 52 cũ là Bình Định, nay đổi tên thành Gia Lai",
+      "old_provinces": [
+        {
+          "old_code": "52",
+          "old_name": "Tỉnh Bình Định"
+        },
+        {
+          "old_code": "64",
+          "old_name": "Tỉnh Gia Lai"
+        }
+      ]
+    },
+    {
+      "new_code": "56",
+      "new_name": "Tỉnh Khánh Hòa",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "56",
+          "old_name": "Tỉnh Khánh Hòa"
+        },
+        {
+          "old_code": "58",
+          "old_name": "Tỉnh Ninh Thuận"
+        }
+      ]
+    },
+    {
+      "new_code": "66",
+      "new_name": "Tỉnh Đắk Lắk",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "54",
+          "old_name": "Tỉnh Phú Yên"
+        },
+        {
+          "old_code": "66",
+          "old_name": "Tỉnh Đắk Lắk"
+        }
+      ]
+    },
+    {
+      "new_code": "68",
+      "new_name": "Tỉnh Lâm Đồng",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "60",
+          "old_name": "Tỉnh Bình Thuận"
+        },
+        {
+          "old_code": "67",
+          "old_name": "Tỉnh Đắk Nông"
+        },
+        {
+          "old_code": "68",
+          "old_name": "Tỉnh Lâm Đồng"
+        }
+      ]
+    },
+    {
+      "new_code": "75",
+      "new_name": "Tỉnh Đồng Nai",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "70",
+          "old_name": "Tỉnh Bình Phước"
+        },
+        {
+          "old_code": "75",
+          "old_name": "Tỉnh Đồng Nai"
+        }
+      ]
+    },
+    {
+      "new_code": "79",
+      "new_name": "Thành phố Hồ Chí Minh",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "74",
+          "old_name": "Tỉnh Bình Dương"
+        },
+        {
+          "old_code": "77",
+          "old_name": "Tỉnh Bà Rịa - Vũng Tàu"
+        },
+        {
+          "old_code": "79",
+          "old_name": "Thành phố Hồ Chí Minh"
+        }
+      ]
+    },
+    {
+      "new_code": "80",
+      "new_name": "Tỉnh Tây Ninh",
+      "type": "merge_rename",
+      "note": "Code 80 cũ là Long An, nay đổi tên thành Tây Ninh",
+      "old_provinces": [
+        {
+          "old_code": "72",
+          "old_name": "Tỉnh Tây Ninh"
+        },
+        {
+          "old_code": "80",
+          "old_name": "Tỉnh Long An"
+        }
+      ]
+    },
+    {
+      "new_code": "82",
+      "new_name": "Tỉnh Đồng Tháp",
+      "type": "merge_rename",
+      "note": "Code 82 cũ là Tiền Giang, nay đổi tên thành Đồng Tháp",
+      "old_provinces": [
+        {
+          "old_code": "82",
+          "old_name": "Tỉnh Tiền Giang"
+        },
+        {
+          "old_code": "87",
+          "old_name": "Tỉnh Đồng Tháp"
+        }
+      ]
+    },
+    {
+      "new_code": "86",
+      "new_name": "Tỉnh Vĩnh Long",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "83",
+          "old_name": "Tỉnh Bến Tre"
+        },
+        {
+          "old_code": "84",
+          "old_name": "Tỉnh Trà Vinh"
+        },
+        {
+          "old_code": "86",
+          "old_name": "Tỉnh Vĩnh Long"
+        }
+      ]
+    },
+    {
+      "new_code": "91",
+      "new_name": "Tỉnh An Giang",
+      "type": "merge_rename",
+      "note": "Code 91 cũ là Kiên Giang, nay đổi tên thành An Giang",
+      "old_provinces": [
+        {
+          "old_code": "89",
+          "old_name": "Tỉnh An Giang"
+        },
+        {
+          "old_code": "91",
+          "old_name": "Tỉnh Kiên Giang"
+        }
+      ]
+    },
+    {
+      "new_code": "92",
+      "new_name": "Thành phố Cần Thơ",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "92",
+          "old_name": "Thành phố Cần Thơ"
+        },
+        {
+          "old_code": "93",
+          "old_name": "Tỉnh Hậu Giang"
+        },
+        {
+          "old_code": "94",
+          "old_name": "Tỉnh Sóc Trăng"
+        }
+      ]
+    },
+    {
+      "new_code": "96",
+      "new_name": "Tỉnh Cà Mau",
+      "type": "merge",
+      "old_provinces": [
+        {
+          "old_code": "95",
+          "old_name": "Tỉnh Bạc Liêu"
+        },
+        {
+          "old_code": "96",
+          "old_name": "Tỉnh Cà Mau"
+        }
+      ]
+    }
+  ]
+}

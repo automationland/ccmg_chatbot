@@ -11,23 +11,31 @@ import pytest
 from types import SimpleNamespace
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.agents import graph as graph_module
-from app.agents.graph import (
+from app.agents.graph import build_ccmg_graph
+from app.agents.nodes import (
     extract_query,
-    classify_query,
     grade_documents,
     finalize,
+)
+from app.agents.nodes.classify_query import _build_classify_query
+from app.agents.edges import (
     route_after_classify,
     route_after_grading,
-    CCMGState,
-    GRADE_TOP1_MIN,
-    _build_history_context,
-    _build_summarize_history,
-    build_ccmg_graph,
 )
+from app.agents.state import CCMGState
+from app.agents.helpers.constants import GRADE_TOP1_MIN_COSINE
+from app.agents.helpers.scoring import _compute_grade_threshold
+from app.agents.helpers.history import _build_history_context
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
+
+def _make_classify_fn():
+    mock_llm = SimpleNamespace()
+    mock_llm.invoke = lambda msgs: SimpleNamespace(content="general_chat")
+    return _build_classify_query(mock_llm)
+
+classify_query = _make_classify_fn()
 
 def _make_state(**overrides) -> CCMGState:
     base: CCMGState = {
@@ -175,9 +183,31 @@ class TestGradeDocuments:
         assert result["docs_relevant"] is False
 
     def test_borderline_score(self):
-        docs = [{"id": "1", "content": "test", "score": GRADE_TOP1_MIN, "metadata": {}}]
+        docs = [{"id": "1", "content": "test", "score": GRADE_TOP1_MIN_COSINE, "metadata": {}}]
         result = grade_documents(_make_state(retrieved_docs=docs))
         assert result["docs_relevant"] is True
+
+    def test_mcq_top1_cosine_not_blocked_by_followup_flag(self):
+        """MCQ + top1=1.0 must pass; follow-up penalty applies only to concept."""
+        docs = [{"id": "1", "content": "test", "score": 1.0, "metadata": {}}]
+        result = grade_documents(
+            _make_state(
+                query_type="mcq",
+                is_followup=True,
+                retrieved_docs=docs,
+            )
+        )
+        assert result["docs_relevant"] is True
+
+    def test_cosine_threshold_never_exceeds_cap_with_followup(self):
+        threshold, domain = _compute_grade_threshold(0.95, is_followup_initial=True)
+        assert domain == "cosine"
+        assert threshold <= 0.99
+
+    def test_compute_grade_threshold_rerank_domain(self):
+        threshold, domain = _compute_grade_threshold(5.0, is_followup_initial=True)
+        assert domain == "rerank"
+        assert threshold == 5.0  # 4.5 + 0.5
 
 
 # ─── finalize ──────────────────────────────────────────────────────────────────
@@ -212,47 +242,25 @@ class TestRouteAfterClassify:
         state = _make_state(query_type="lookup")
         assert route_after_classify(state) == "retrieve"
 
+    def test_overview_goes_to_overview_retrieve(self):
+        state = _make_state(query_type="overview")
+        assert route_after_classify(state) == "overview_retrieve"
+
 
 # ─── route_after_grading ──────────────────────────────────────────────────────
 
 class TestRouteAfterGrading:
     def test_routes_to_generate_when_relevant(self):
         state = _make_state(docs_relevant=True, retrieval_retry=0)
-        assert route_after_grading(state) == "summarize_history"
+        assert route_after_grading(state) == "generate"
 
-    def test_routes_to_rewrite_when_irrelevant_first_time(self):
+    def test_irrelevant_goes_to_generate_without_retry(self):
         state = _make_state(docs_relevant=False, retrieval_retry=0)
-        assert route_after_grading(state) == "rewrite_query"
+        assert route_after_grading(state) == "generate"
 
     def test_routes_to_generate_after_max_retries(self):
         state = _make_state(docs_relevant=False, retrieval_retry=1)
-        assert route_after_grading(state) == "summarize_history"
-
-
-class TestSummarizeHistory:
-    def test_skips_when_history_short(self):
-        class FakeLLM:
-            def invoke(self, messages):
-                return SimpleNamespace(content="should not be used")
-
-        node = _build_summarize_history(FakeLLM())
-        result = node(_make_state(messages=[{"role": "user", "content": "Xin chao"}], query="Xin chao"))
-        assert result == {}
-
-    def test_generates_summary_when_history_long(self):
-        class FakeLLM:
-            def invoke(self, messages):
-                return SimpleNamespace(content="Tóm tắt: User hỏi về Điều 5 Luật Nhà ở.")
-
-        node = _build_summarize_history(FakeLLM())
-        long_messages = []
-        for i in range(16):
-            role = "user" if i % 2 == 0 else "assistant"
-            long_messages.append({"role": role, "content": f"Message {i}"})
-
-        result = node(_make_state(messages=long_messages, query="Message 16"))
-        assert "conversation_summary" in result
-        assert "Điều 5" in result["conversation_summary"]
+        assert route_after_grading(state) == "generate"
 
 
 # ─── memory helpers / checkpointer behavior ───────────────────────────────────
@@ -299,7 +307,7 @@ class TestConversationMemory:
                     return SimpleNamespace(content="Mình chưa thấy bạn nói tên.")
                 return SimpleNamespace(content="Đã ghi nhận thông tin của bạn.")
 
-        monkeypatch.setattr(graph_module, "get_search_service", lambda: FakeSearchService())
+        monkeypatch.setattr("app.agents.nodes.retrieve.get_search_service", lambda: FakeSearchService())
 
         graph = build_ccmg_graph(llm=FakeLLM(), checkpointer=MemorySaver())
         config = {"configurable": {"thread_id": "thread-1"}}

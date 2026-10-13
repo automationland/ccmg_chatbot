@@ -66,6 +66,109 @@ ccmg_chatbot/
 4. Agent tổng hợp cơ sở kiến thức, giải thích dễ hiểu, giúp học viên củng cố kiến thức trước các câu hỏi khó.
 5. Lịch sử hội thoại được tự động lưu vào MongoDB cho phiên học tương lai.
 
+```mermaid
+flowchart TD
+    USER([User])
+    ROUTER[POST /chat]
+    AGENT[LegalAgent]
+
+    subgraph PIPELINE [Query Processing Pipeline]
+        direction TB
+        A[Preprocess Query]
+
+        subgraph INTENT [Intent Detection]
+            B1[Regex Rules]
+            B2[LLM Fallback]
+            B_OUT[Intent]
+
+            B1 -->|Matched| B_OUT
+            B1 -->|No match| B2
+            B2 --> B_OUT
+        end
+
+        subgraph QA_LOOKUP [QA Lookup]
+            QA_SEARCH[Vector search on QA Collection]
+            QA_HIGH[High sim > 0.92 Return directly]
+            QA_MED[Mid sim 0.75-0.92 Use as context]
+            QA_LOW[Low sim < 0.75 Full RAG]
+
+            QA_SEARCH --> QA_HIGH
+            QA_SEARCH --> QA_MED
+            QA_SEARCH --> QA_LOW
+        end
+
+        C[Retrieve Context]
+        D[Relevance Check]
+        E[Query Reformulation]
+        F_QA[Return QA Answer]
+        F_HYBRID[Generate with QA Context]
+        F_RAG[Generate Answer]
+        G[Greeting]
+        H[General Chat]
+        I[Finalize]
+
+        A --> INTENT
+        B_OUT -->|Legal| QA_SEARCH
+        B_OUT -->|Greeting| G
+        B_OUT -->|General| H
+
+        QA_HIGH --> F_QA
+        QA_MED --> F_HYBRID
+        QA_LOW --> C
+
+        F_HYBRID -.->|uses as context| C
+
+        C --> D
+        D -->|Good| F_RAG
+        D -->|Bad| E
+        E --> C
+
+        F_QA --> I
+        F_HYBRID --> I
+        F_RAG --> I
+        G --> I
+        H --> I
+    end
+
+    subgraph SERVICES [Core Services]
+        QA_SVC[QA Vector Search]
+        RAG_SVC[RAG Service]
+        WEB[Web Search]
+        LLM[LLM]
+        HISTORY[Chat History]
+    end
+
+    subgraph STORAGE [Data Layer]
+        QA_COL[(QA Collection - Curated)]
+        QUERY_LOG[(Query Log)]
+        HUMAN_REVIEW{Human Review}
+        VECTOR_DB[(Vector DB - Documents)]
+        DB[(Database)]
+    end
+
+    USER --> ROUTER --> AGENT --> PIPELINE
+    PIPELINE --> AGENT --> RESPONSE[Response] --> USER
+
+    QA_SEARCH -.-> QA_SVC
+    QA_SVC -.-> QA_COL
+
+    C -.-> RAG_SVC
+    RAG_SVC -.-> VECTOR_DB
+    RAG_SVC -.-> WEB
+
+    F_QA -.-> LLM
+    F_HYBRID -.-> LLM
+    F_RAG -.-> LLM
+    B2 -.-> LLM
+
+    AGENT -.-> HISTORY
+    HISTORY -.-> DB
+
+    AGENT -.-> QUERY_LOG
+    QUERY_LOG -->|Review and curate| HUMAN_REVIEW
+    HUMAN_REVIEW -->|Promote| QA_COL
+```
+
 **Luồng nạp tài liệu (Ingest tài liệu giảng dạy/luật BĐS):**
 
 1. Quản trị viên upload tài liệu/luật qua chức năng `/data/chunk-law` hoặc `/data/ingest-law`.
@@ -103,7 +206,7 @@ pip install -r requirements.txt
 
 ## Cấu hình biến môi trường (`.env`)
 
-Tạo file `.env` tại thư mục root và khai báo thông số bắt buộc:
+Sao chép từ file mẫu: `cp .env.example .env`, sau đó điền các giá trị thực tế.
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key
@@ -117,6 +220,8 @@ MONGODB_URL=mongodb://localhost:27017
 MONGODB_DATABASE=ccmg_chatbot
 MONGODB_CHAT_COLLECTION=chat_sessions
 MONGODB_TIMEOUT_MS=5000
+MONGODB_QA_COLLECTION=qa_collection
+MONGODB_QUERY_LOG_COLLECTION=query_log
 
 APP_NAME=CCMG AI Chatbot
 APP_VERSION=1.0.0
@@ -124,7 +229,7 @@ DEBUG=True
 HOST=0.0.0.0
 PORT=8000
 
-EMBEDDING_MODEL=minhquan6203/paraphrase-vietnamese-law
+EMBEDDING_MODEL=BAAI/bge-m3
 EMBEDDING_DEVICE=cpu
 EMBEDDING_BATCH_SIZE=16
 TOP_K=5
@@ -132,6 +237,24 @@ MAX_TOKENS=1000
 TEMPERATURE=0.7
 LOG_LEVEL=INFO
 LAW_CHUNK_NAMESPACE=12345678-1234-5678-1234-567812345678
+
+# Web search provider: serpapi | tavily
+WEB_SEARCH_PROVIDER=serpapi
+
+# SerpAPI keys (use one of the two forms below)
+SERPAPI_API_KEY=
+SERPAPI_API_KEYS=
+
+# Tavily keys (use one of the two forms below)
+TAVILY_API_KEY=
+TAVILY_API_KEYS=
+# ==================== QA Search (Layer 1 Retrieval) ====================
+QDRANT_QA_COLLECTION=ccmg_qa   # Qdrant collection name for curated QA pairs
+QA_TOP_K=3                     # Max QA results per query
+QA_SCORE_THRESHOLD=0.92        # Score >= threshold → return QA answer directly
+QA_CONTEXT_THRESHOLD=0.75      # Score >= threshold → use QA as RAG context
+MONGODB_QA_COLLECTION=qa_collection
+MONGODB_QUERY_LOG_COLLECTION=query_log
 ```
 
 ## Khởi chạy service
@@ -216,6 +339,12 @@ curl -X POST http://localhost:8000/data/ingest-law \
   -F "law_id=LKDBDS2023" \
   -F "law_no=29/2023/QH15" \
   -F "law_title=Luật Kinh doanh Bất động sản 2023"
+```
+
+### Nạp dữ liệu QA vào Vector DB (Ingest)
+
+```bash
+python scripts/ingest_qa_csvs.py
 ```
 
 ## Chạy kiểm thử (Unit Tests)

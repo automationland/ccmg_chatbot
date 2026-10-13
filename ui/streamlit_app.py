@@ -10,6 +10,62 @@ import threading
 import io
 import docx
 
+_ARABIC_INDIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_EASTERN_ARABIC_INDIC_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+_BIDI_CONTROL_PATTERN = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_REFERENCES_HEADER_PATTERN = re.compile(r"(?im)^\s*#{1,6}\s*references\b")
+
+
+def normalize_display_text(text: str) -> str:
+    """Normalize RTL artifacts and non-Latin digits from upstream content."""
+    if not text:
+        return ""
+    out = text.translate(_ARABIC_INDIC_DIGITS)
+    out = out.translate(_EASTERN_ARABIC_INDIC_DIGITS)
+    out = _BIDI_CONTROL_PATTERN.sub("", out)
+    return out
+
+
+def strip_web_references(markdown_text: str) -> str:
+    """Hide trailing References section from web markdown blocks."""
+    if not markdown_text:
+        return ""
+
+    cleaned = normalize_display_text(markdown_text)
+    match = _REFERENCES_HEADER_PATTERN.search(cleaned)
+    if match:
+        return cleaned[: match.start()].rstrip()
+
+    inline_marker = "### References"
+    if inline_marker in cleaned:
+        return cleaned.split(inline_marker, 1)[0].rstrip()
+
+    return cleaned.strip()
+
+
+def _normalize_web_references(refs: Any) -> list[dict[str, str]]:
+    """Normalize web references payload for stable UI rendering."""
+    if not isinstance(refs, list):
+        return []
+
+    normalized: list[dict[str, str]] = []
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        link = str(ref.get("link", "") or "").strip()
+        if not link:
+            continue
+        normalized.append(
+            {
+                "index": str(ref.get("index", "") or "").strip(),
+                "title": normalize_display_text(str(ref.get("title", "") or "").strip()),
+                "source": normalize_display_text(str(ref.get("source", "") or "").strip()),
+                "link": link,
+            }
+        )
+
+    return normalized
+
 # ==========================================
 # Application Configuration
 # ==========================================
@@ -43,8 +99,104 @@ def generate_objectid() -> str:
 # ==========================================
 def format_md(text: str) -> str:
     """Đảm bảo mỗi \\n trong text từ LLM đều được render xuống dòng trong markdown."""
+    text = normalize_display_text(text)
     text = re.sub(r'(?<! {2})\n', '  \n', text)
     return text
+
+
+def collect_law_summary(chat_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tổng hợp các luật đã được truy xuất từ citations trong lịch sử chat."""
+    law_map: dict[str, dict[str, Any]] = {}
+    law_no_pattern = re.compile(r"\b\d{1,3}/\d{4}/[A-ZĐ\-]{2,20}\b", re.IGNORECASE)
+    law_title_pattern = re.compile(
+        r"(Luật\s+[A-ZÀ-Ỹa-zà-ỹ\s]{3,80}(?:\s+\d{4})?|Nghị\s*định\s+\d{1,3}/\d{4}/NĐ-CP|Thông\s*tư\s+\d{1,3}/\d{4}/TT-[A-Z]+)",
+        re.IGNORECASE,
+    )
+
+    def _upsert_law(
+        *,
+        law_id: str,
+        law_no: str,
+        law_title: str,
+        exact_citation: str,
+    ) -> None:
+        key = law_id or law_no or law_title
+        if not key:
+            return
+
+        if key not in law_map:
+            law_map[key] = {
+                "law_id": law_id,
+                "law_no": law_no,
+                "law_title": law_title or "Nguồn chưa rõ",
+                "hits": 0,
+                "citations": set(),
+            }
+
+        law_map[key]["hits"] += 1
+        if exact_citation:
+            law_map[key]["citations"].add(exact_citation)
+
+    for msg in chat_history:
+        if msg.get("role") != "assistant":
+            continue
+
+        citations = msg.get("citations") or []
+        for cit in citations:
+            meta = cit.get("metadata", {})
+            law_id = str(meta.get("law_id", "")).strip()
+            law_no = str(meta.get("law_no", "")).strip()
+            law_title = str(meta.get("law_title", "")).strip() or "Nguồn chưa rõ"
+            exact_citation = str(meta.get("exact_citation", "")).strip()
+
+            _upsert_law(
+                law_id=law_id,
+                law_no=law_no,
+                law_title=law_title,
+                exact_citation=exact_citation,
+            )
+
+        # Fallback: nếu không có citations từ RAG thì trích luật trực tiếp từ câu trả lời.
+        if not citations:
+            content = str(msg.get("content", ""))
+            law_nos = law_no_pattern.findall(content)
+            titles = law_title_pattern.findall(content)
+
+            for title in titles:
+                normalized_title = " ".join(title.split())
+                linked_law_no = next(
+                    (law_no for law_no in law_nos if law_no in content),
+                    "",
+                )
+                _upsert_law(
+                    law_id="",
+                    law_no=linked_law_no,
+                    law_title=normalized_title,
+                    exact_citation="",
+                )
+
+            # Nếu chỉ có số hiệu mà không bắt được tiêu đề, vẫn hiển thị để popup không rỗng.
+            for law_no in law_nos:
+                _upsert_law(
+                    law_id="",
+                    law_no=law_no,
+                    law_title=f"Văn bản {law_no}",
+                    exact_citation="",
+                )
+
+    summary: list[dict[str, Any]] = []
+    for item in law_map.values():
+        summary.append(
+            {
+                "law_id": item["law_id"],
+                "law_no": item["law_no"],
+                "law_title": item["law_title"],
+                "hits": item["hits"],
+                "citation_count": len(item["citations"]),
+            }
+        )
+
+    return sorted(summary, key=lambda x: (x["hits"], x["citation_count"]), reverse=True)
 
 # ==========================================
 # Session State Init
@@ -107,13 +259,14 @@ st.sidebar.title("⚖️ CCMG Legal Portal")
 st.sidebar.markdown("---")
 page = st.sidebar.radio(
     "Navigation",
-    ["Data Management", "Search Documents", "Search Comparison", "Tool Analyzer", "Chat Assistant"],
+    ["Data Management", "Search Documents", "Search Comparison", "Tool Analyzer", "Chat Assistant", "Land Price Search"],
     format_func=lambda x: {
         "Data Management": "📊 Data Management",
         "Search Documents": "🔎 Search Documents",
         "Search Comparison": "⚖️ Search Comparison",
         "Tool Analyzer": "🔧 Tool Analyzer",
-        "Chat Assistant": "💬 Chat Assistant"
+        "Chat Assistant": "💬 Chat Assistant",
+        "Land Price Search": "🏠 Land Price Search",
     }[x]
 )
 st.sidebar.markdown("---")
@@ -177,6 +330,42 @@ if page == "Chat Assistant":
                         label = f"{law_title} — {exact_citation}" if exact_citation else law_title
                         st.markdown(f"**[{idx}] {label}**")
                         st.caption(cit.get("content", "")[:300] + "...")
+            if msg.get("web_context") or msg.get("web_context_markdown"):
+                web_provider = msg.get("web_provider", "serpapi")
+                provider_badge = "🔹 Tavily AI" if web_provider == "tavily" else "🔷 SerpAPI"
+                provider_desc = "Tham khảo web (Tavily AI)" if web_provider == "tavily" else "Tham khảo web (SerpAPI AI Mode)"
+                
+                with st.expander(f"🌐 {provider_desc} — {provider_badge}"):
+                    if web_provider == "tavily" and msg.get("web_context"):
+                        # Tavily: First block is answer, rest are results
+                        web_context = msg.get("web_context", [])
+                        st.markdown("**📝 AI Answer:**")
+                        if web_context:
+                            st.markdown(web_context[0])
+                        
+                        if len(web_context) > 1:
+                            st.markdown("---")
+                            st.markdown("**📰 Kết quả liên quan:**")
+                            for idx, block in enumerate(web_context[1:], start=1):
+                                st.markdown(f"**{idx}.** {block[:500]}{'...' if len(block) > 500 else ''}")
+                    else:
+                        # SerpAPI: Use markdown format
+                        web_markdown = strip_web_references(str(msg.get("web_context_markdown", "") or "").strip())
+                        if web_markdown:
+                            st.markdown(web_markdown)
+                        else:
+                            for idx, block in enumerate(msg.get("web_context", []), start=1):
+                                st.markdown(f"- {block}")
+            web_references = _normalize_web_references(msg.get("web_references", []))
+            if web_references:
+                web_provider = msg.get("web_provider", "serpapi")
+                provider_label = "Tavily Web" if web_provider == "tavily" else "Web"
+                with st.expander(f"🔗 Nguồn {provider_label}"):
+                    for idx, ref in enumerate(web_references, start=1):
+                        title = ref.get("title") or "Nguồn web"
+                        source = ref.get("source") or "Web"
+                        st.markdown(f"**{idx}. [{title}]({ref['link']})**")
+                        st.caption(f"Nguồn: {source}")
 
     pending = st.session_state.pop("_pending_question", None)
     prompt = st.chat_input("Nhập câu hỏi ôn thi của bạn...")
@@ -202,6 +391,12 @@ if page == "Chat Assistant":
                     data = response.json()
                     answer = data.get("answer", "Không có câu trả lời.")
                     citations = data.get("sources", [])
+                    web_provider = data.get("web_provider", "serpapi")
+                    web_context = data.get("web_context", [])
+                    web_context_markdown = strip_web_references(
+                        str(data.get("web_context_markdown", "") or "").strip()
+                    )
+                    web_references = _normalize_web_references(data.get("web_references", []))
 
                     if "session_id" in data:
                         st.session_state["session_id"] = data["session_id"]
@@ -218,10 +413,47 @@ if page == "Chat Assistant":
                                 st.markdown(f"**[{idx}] {label}**")
                                 st.caption(cit.get("content", "")[:300] + "...")
 
+                    if web_context or web_context_markdown:
+                        provider_badge = "🔹 Tavily AI" if web_provider == "tavily" else "🔷 SerpAPI"
+                        provider_desc = "Tham khảo web (Tavily AI)" if web_provider == "tavily" else "Tham khảo web (SerpAPI AI Mode)"
+                        
+                        with st.expander(f"🌐 {provider_desc} — {provider_badge}"):
+                            if web_provider == "tavily" and web_context:
+                                # Tavily: First block is answer, rest are results
+                                st.markdown("**📝 AI Answer:**")
+                                if web_context:
+                                    st.markdown(web_context[0])
+                                
+                                if len(web_context) > 1:
+                                    st.markdown("---")
+                                    st.markdown("**📰 Kết quả liên quan:**")
+                                    for idx, block in enumerate(web_context[1:], start=1):
+                                        st.markdown(f"**{idx}.** {block[:500]}{'...' if len(block) > 500 else ''}")
+                            elif web_context_markdown:
+                                # SerpAPI: Use markdown format
+                                st.markdown(web_context_markdown)
+                            else:
+                                # Fallback: Display text blocks
+                                for idx, block in enumerate(web_context, start=1):
+                                    st.markdown(f"- {block}")
+
+                    if web_references:
+                        provider_label = "Tavily Web" if web_provider == "tavily" else "Web"
+                        with st.expander(f"🔗 Nguồn {provider_label}"):
+                            for idx, ref in enumerate(web_references, start=1):
+                                title = ref.get("title") or "Nguồn web"
+                                source = ref.get("source") or "Web"
+                                st.markdown(f"**{idx}. [{title}]({ref['link']})**")
+                                st.caption(f"Nguồn: {source}")
+
                     st.session_state["chat_history"].append({
                         "role": "assistant",
                         "content": answer,
                         "citations": citations,
+                        "web_provider": web_provider,
+                        "web_context": web_context,
+                        "web_context_markdown": web_context_markdown,
+                        "web_references": web_references,
                     })
                 else:
                     err = f"Lỗi API [{response.status_code}]: {response.text}"
@@ -231,6 +463,26 @@ if page == "Chat Assistant":
                 err = f"Không thể kết nối server: {e}"
                 placeholder.markdown(f"**Lỗi:** {err}")
                 st.session_state["chat_history"].append({"role": "assistant", "content": err})
+
+    # Render sau cùng để luôn lấy dữ liệu mới nhất (bao gồm câu trả lời vừa nhận).
+    law_summary = collect_law_summary(st.session_state["chat_history"])
+    # with st.popover(f"📚 Luật đã tìm ({len(law_summary)})", use_container_width=False):
+    #     if not law_summary:
+    #         st.info("Chưa có dữ liệu luật được truy xuất trong phiên chat này.")
+    #     else:
+    #         st.caption("Bấm lại nút để đóng popup.")
+    #         st.caption("Dữ liệu tổng hợp từ citations và fallback nội dung trả lời.")
+    #         for idx, law in enumerate(law_summary, start=1):
+    #             title = law.get("law_title") or "Nguồn chưa rõ"
+    #             law_no = law.get("law_no") or "N/A"
+    #             law_id = law.get("law_id") or "N/A"
+    #             hits = law.get("hits", 0)
+    #             citation_count = law.get("citation_count", 0)
+
+    #             st.markdown(f"**{idx}. {title}**")
+    #             st.caption(
+    #                 f"law_id: {law_id} | law_no: {law_no} | lượt xuất hiện: {hits} | điều khoản: {citation_count}"
+    #             )
 
 # ==========================================
 # Page: Search Documents
@@ -1011,3 +1263,126 @@ elif page == "Data Management":
                     st.error(f"Failed to fetch stats [HTTP {response.status_code}]: {response.text}")
             except requests.exceptions.RequestException as e:
                  st.error(f"Failed to connect to backend: {e}")
+
+# ==========================================
+# Page: Land Price Search
+# ==========================================
+elif page == "Land Price Search":
+    st.header("🏠 Tra cứu Giá Đất")
+    st.markdown("Tra cứu giá đất theo Nghị quyết 87/2025/NQ-HĐND (TP HCM, Bình Dương, Bà Rịa - Vũng Tàu)")
+
+    land_type = st.radio(
+        "Loại đất",
+        options=["Đất ở", "Thương mại Dịch vụ", "Sản xuất Kinh doanh"],
+        horizontal=True,
+        help="Chọn loại đất cần tra cứu giá",
+    )
+
+    @st.cache_data(ttl=60)
+    def _fetch(endpoint: str, params: Optional[dict] = None) -> list:
+        try:
+            r = requests.get(f"{API_URL}{endpoint}", params=params or {}, timeout=15)
+            return r.json() if r.status_code == 200 else []
+        except requests.exceptions.RequestException:
+            return []
+
+    EMPTY = "—"
+
+    provinces = _fetch("/land-price/distinct/provinces")
+
+    sel_province = st.selectbox("Tỉnh/Thành phố", options=[EMPTY] + provinces)
+
+    wards = _fetch("/land-price/distinct/wards", {"province": sel_province} if sel_province != EMPTY else None)
+    sel_ward = st.selectbox("Phường/Xã", options=[EMPTY] + wards)
+
+    streets = _fetch("/land-price/distinct/streets", {
+        "province": sel_province, "ward": sel_ward
+    } if sel_province != EMPTY or sel_ward != EMPTY else None,)
+    sel_street = st.selectbox("Tên đường", options=[EMPTY] + streets)
+
+    segments = _fetch("/land-price/distinct/segments", {
+        "province": sel_province, "ward": sel_ward, "street_name": sel_street,
+    } if sel_province != EMPTY or sel_ward != EMPTY or sel_street != EMPTY else None)
+    sel_segment = st.selectbox("Đoạn đường", options=[EMPTY] + segments)
+
+    search_clicked = st.button("🔍 Tra cứu giá", type="primary")
+
+    if search_clicked:
+        params: dict = {"limit": 20}
+        if sel_province != EMPTY:
+            params["province"] = sel_province
+        if sel_ward != EMPTY:
+            params["ward"] = sel_ward
+        if sel_street != EMPTY:
+            params["street_name"] = sel_street
+        if sel_segment != EMPTY:
+            if " - " in sel_segment:
+                parts = sel_segment.split(" - ", 1)
+                params["segment_from"] = parts[0]
+                params["segment_to"] = parts[1]
+            elif sel_segment == "TRỌN ĐƯỜNG":
+                pass  # is_entire_street handled by having no segment filters
+            else:
+                params["segment_from"] = sel_segment
+
+        with st.spinner("Đang tra cứu..."):
+            try:
+                resp = requests.get(f"{API_URL}/land-price/records", params=params, timeout=30)
+                if resp.status_code == 200:
+                    records = resp.json()
+                else:
+                    st.error(f"Lỗi API [{resp.status_code}]: {resp.text}")
+                    st.stop()
+            except requests.exceptions.RequestException as e:
+                st.error(f"Lỗi kết nối: {e}")
+                st.stop()
+
+        if not records:
+            st.info("Không tìm thấy kết quả phù hợp.")
+        else:
+            price_key = {"Đất ở": "residential", "Thương mại Dịch vụ": "commercial_service", "Sản xuất Kinh doanh": "non_agricultural_business"}[land_type]
+
+            rows = []
+            for rec in records:
+                wr = rec["ward_region"]
+                si = rec["street_info"]
+                pi = rec["price_info"]
+                segment_str = ""
+                if si.get("segment_from") or si.get("segment_to"):
+                    segment_str = f"{si.get('segment_from', '')} - {si.get('segment_to', '')}"
+                elif si.get("is_entire_street"):
+                    segment_str = "TRỌN ĐƯỜNG"
+                val = pi.get(price_key)
+                val_str = f"{val:,}" if val is not None else "—"
+                parcel = f"Thửa {si['parcel_number']}" if si.get("parcel_number") else ""
+                if si.get("map_sheet_number"):
+                    parcel += f" (TBĐ {si['map_sheet_number']})"
+                rows.append({
+                    "Phường": wr["ward"],
+                    "Đường": si["street_name"],
+                    "Đoạn đường": segment_str,
+                    "Thửa đất": parcel,
+                    f"Giá (1.000 đ/m²)": val_str,
+                    "_id": rec["id"],
+                })
+
+            st.success(f"Tìm thấy {len(records)} kết quả")
+            st.dataframe(rows, use_container_width=True, hide_index=True)
+
+            if len(rows) > 1:
+                sel_id = st.selectbox(
+                    "Chọn để xem chi tiết",
+                    options=[r["_id"] for r in rows],
+                    format_func=lambda x: f"{next(r for r in rows if r['_id'] == x)['Phường']} — {next(r for r in rows if r['_id'] == x)['Đường']}",
+                )
+            else:
+                sel_id = rows[0]["_id"]
+
+            rec = next(r for r in records if r["id"] == sel_id)
+            pi = rec["price_info"]
+            val = pi.get(price_key)
+            if val is not None:
+                st.success(f"**Giá {land_type.lower()}:** **{val:,}** 1.000 đồng/m²")
+            else:
+                st.warning(f"Loại đất '{land_type}' không có giá cho vị trí này.")
+            st.caption(f"Nghị quyết: {rec['metadata']['resolution_number']} | Hiệu lực: {rec['metadata']['effective_date']}")

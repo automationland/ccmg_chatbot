@@ -114,6 +114,10 @@ class LegalAgent:
 
             answer = response.get("generation", "Xin lỗi, tôi không nhận được phản hồi.")
             retrieved_docs = response.get("retrieved_docs", [])
+            web_provider = response.get("web_provider", "serpapi")
+            web_context = response.get("web_text_blocks", [])
+            web_context_markdown = response.get("web_markdown", "")
+            web_references = response.get("web_references", [])
 
             sources = []
             seen_ids: set[str] = set()
@@ -141,6 +145,10 @@ class LegalAgent:
             return {
                 "answer": answer,
                 "sources": [s.model_dump() for s in sources],
+                "web_provider": web_provider,
+                "web_context": web_context,
+                "web_context_markdown": web_context_markdown,
+                "web_references": web_references,
                 "session_id": session_id,
                 "user_id": user_id,
                 "query": request.query,

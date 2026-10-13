@@ -30,14 +30,16 @@ class LawIngestionService:
         expiry_date: Optional[str] = None,
         signer: str = "",
         verbose: bool = True,
+        use_parent_child: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """
         Parse a .docx law file and return structured chunks + stats.
+        Supports both single-tier and 2-tier (parent-child) chunking.
 
         Returns:
             (chunks, stats) where chunks is a list of dicts with 'id', 'content', 'metadata'.
         """
-        logger.info(f"Chunking law file: {file_path} (law_id={law_id})")
+        logger.info(f"Chunking law file: {file_path} (law_id={law_id}, 2-tier={use_parent_child})")
         chunker = LawChunker()
         chunks, stats = chunker.chunk_from_file(
             file_path=file_path,
@@ -50,6 +52,36 @@ class LawIngestionService:
             signer=signer,
             verbose=verbose,
         )
+
+        if use_parent_child:
+            from app.services.chunker import chunk_article_to_parent_child
+            # Group existing chunks by article to build parent-child structure
+            article_map: Dict[str, List[Dict[str, Any]]] = {}
+            for ch in chunks:
+                art = str(ch.get("metadata", {}).get("article_no", ""))
+                article_map.setdefault(art, []).append(ch)
+
+            hierarchical_chunks: List[Dict[str, Any]] = []
+            for art, art_chunks in article_map.items():
+                combined_text = "\n".join(c.get("content", "") for c in art_chunks)
+                first_meta = art_chunks[0].get("metadata", {})
+                parent = chunk_article_to_parent_child(
+                    raw_article_text=combined_text,
+                    law_id=law_id,
+                    article_no=art,
+                    article_title=first_meta.get("article_title", ""),
+                    chapter_title=first_meta.get("chapter_title", ""),
+                    law_title=law_title or first_meta.get("law_title", ""),
+                )
+                for child in parent.children:
+                    hierarchical_chunks.append(child.to_dict())
+
+            if hierarchical_chunks:
+                logger.info(f"2-Tier chunking produced {len(hierarchical_chunks)} child chunks with parent linkage")
+                stats["hierarchical_child_count"] = len(hierarchical_chunks)
+                stats["parent_article_count"] = len(article_map)
+                chunks = hierarchical_chunks
+
         logger.info(f"Chunked {len(chunks)} chunks for '{law_id}'")
         return chunks, stats
 
