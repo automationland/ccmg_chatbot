@@ -36,7 +36,7 @@ def _answer_token_limit(query_type: str) -> int:
     if query_type == "greeting":
         return 200
     if query_type in {"lookup", "concept"}:
-        return 1200
+        return 2000  # câu liệt kê đầy đủ ~450 chữ tiếng Việt; 1200 dễ bị cắt giữa chừng
     if query_type in {"qa", "overview"}:
         return 1500
     return 1024
