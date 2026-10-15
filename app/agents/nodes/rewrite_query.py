@@ -4,7 +4,7 @@ from langchain_core.language_models import BaseChatModel
 
 from app.agents.state import CCMGState
 from app.agents.helpers.history import _build_history_context
-from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _log_llm_usage, _dump_prompt_trace
+from app.agents.helpers.llm_utils import _content_text, _invoke_llm_with_limit, _log_llm_usage, _dump_prompt_trace
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ def _build_rewrite_query(llm: BaseChatModel):
         _dump_prompt_trace("rewrite", query, prompt_messages)
         response = _invoke_llm_with_limit(llm, prompt_messages, 220)
         _log_llm_usage(response, "rewrite")
-        rewritten = response.content if isinstance(response.content, str) else str(response.content)
+        rewritten = _content_text(response.content)
         rewritten = rewritten.strip()
 
         original_params = state.get("search_params", {})

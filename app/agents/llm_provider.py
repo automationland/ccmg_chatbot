@@ -55,6 +55,8 @@ def _build_gemini(settings: Settings, thinking_budget: int | None = None) -> Bas
         model=settings.llm_model,
         google_api_key=settings.gemini_api_key,
         temperature=settings.temperature,
+        timeout=settings.llm_timeout,
+        max_retries=settings.llm_max_retries,
         **({"thinking_budget": thinking_budget} if thinking_budget is not None else {}),
     )
 

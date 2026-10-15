@@ -25,7 +25,7 @@ from app.agents.helpers.patterns import (
     _OVERVIEW_MAX_LAWS,
 )
 from app.agents.helpers.retrieval import _extract_law_id
-from app.agents.helpers.llm_utils import _log_llm_usage
+from app.agents.helpers.llm_utils import _content_text, _log_llm_usage
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ def _build_classify_query(llm: BaseChatModel):
                 "content": _CLASSIFY_PROMPT.format(query=query_stripped[:200]),
             }])
             _log_llm_usage(response, "classify")
-            raw = response.content if isinstance(response.content, str) else str(response.content)
+            raw = _content_text(response.content)
             raw = raw.strip().lower()
 
             if "overview" in raw:

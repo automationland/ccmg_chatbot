@@ -9,7 +9,7 @@ from app.agents.state import CCMGState
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
 from app.agents.tools.land_price_tool import lookup_land_price
 from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
-from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
+from app.agents.helpers.llm_utils import _content_text, _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
 from app.agents.helpers.citation_check import flag_unverified_citations
 from app.agents.helpers.history import _build_history_context
@@ -44,7 +44,7 @@ def _handle_land_price(query: str, llm: BaseChatModel) -> dict:
 
     tool_calls = getattr(response, "tool_calls", None)
     if not tool_calls:
-        content = response.content if isinstance(response.content, str) else str(response.content)
+        content = _content_text(response.content)
         return {"generation": content}
 
     messages.append(response)
@@ -58,7 +58,7 @@ def _handle_land_price(query: str, llm: BaseChatModel) -> dict:
         })
 
     final = llm_with_tools.invoke(messages)
-    content = final.content if isinstance(final.content, str) else str(final.content)
+    content = _content_text(final.content)
     return {"generation": content}
 
 
@@ -312,11 +312,11 @@ def _build_generate(llm: BaseChatModel):
         if query_type == "qa":
             intent_block = (
                 "CÁCH TRÌNH BÀY (CÂU HỎI TRẮC NGHIỆM) — đúng mẫu, không mở bài, không lặp lại câu hỏi:\n\n"
-                "🎯 **Đáp án đúng: [chữ cái]. [Nội dung phương án đúng]**\n\n"
-                "📌 **Căn cứ pháp lý:**\n"
-                "📌 [điểm x], khoản [y], Điều [z] - [Tên luật]\n"
+                "**Đáp án đúng: [chữ cái]. [Nội dung phương án đúng]**\n\n"
+                "**Căn cứ pháp lý:**\n"
+                "- [điểm x], khoản [y], Điều [z] - [Tên luật]\n"
                 "> \"[Trích 1 câu then chốt của điều luật từ tài liệu RAG]\"\n\n"
-                "💡 **Giải thích:** [1–2 câu vì sao đáp án đúng]\n\n"
+                "**Giải thích:** [1–2 câu vì sao đáp án đúng]\n\n"
                 "**Vì sao các phương án khác sai:**\n"
                 "- [chữ cái]. [lý do sai trong 1 câu: sai số liệu / sai thẩm quyền / nhầm đối tượng]\n\n"
                 "⚠️ **Bẫy thi:** [1 câu, chỉ khi có điểm dễ nhầm]\n\n"
@@ -333,7 +333,8 @@ def _build_generate(llm: BaseChatModel):
                 "CHỈ liệt kê ý có trong tài liệu RAG, không tự thêm ý từ hiểu biết riêng; "
                 "(d) thủ tục → 'Gồm n bước:' + các bước đánh số; (e) so sánh → bảng nhỏ; "
                 "(f) tình huống → kết luận 1 câu + 'Lý do:' 2–3 câu.\n"
-                "- Sau phần trả lời: mỗi căn cứ một dòng `📌 [điểm x], khoản [y], Điều [z] - [Tên luật]`; chỉ trích "
+                "- Sau phần trả lời: dòng `**Căn cứ pháp lý:**` rồi mỗi căn cứ một gạch đầu dòng "
+                "`- [điểm x], khoản [y], Điều [z] - [Tên luật]`; chỉ trích "
                 "nguyên văn (tối đa 1 câu, > \"...\") khi câu chữ quyết định đúng sai. Rồi `⚠️ **Bẫy thi:**` 1 câu, "
                 "CHỈ khi có điểm thật sự dễ nhầm.\n"
                 "- Mỗi ý chỉ nói MỘT lần. Độ dài: Có/Không, số liệu khoảng 60–150 chữ; liệt kê / nhiều ý / "
@@ -368,7 +369,8 @@ def _build_generate(llm: BaseChatModel):
             "Tuyệt đối không xuất nhiều phiên bản, không tự tranh luận mâu thuẫn hay viết 'Cập nhật lại', 'Phân tích lại'.\n"
             "10) Không sao chép dài điều luật; không nhắc lại cùng một nội dung ở nhiều chỗ.\n"
             "11) Khi liệt kê: mỗi ý phải có trong tài liệu RAG bên dưới; không tự thêm giấy tờ/điều kiện/khoản "
-            "nào từ hiểu biết riêng; chỉ trích 📌 đúng điểm/khoản/Điều có trong tài liệu RAG.\n\n"
+            "nào từ hiểu biết riêng; chỉ trích căn cứ đúng điểm/khoản/Điều có trong tài liệu RAG.\n"
+            "12) KHÔNG dùng emoji/icon trang trí (🎯 📌 💡 ✅ …); ngoại lệ duy nhất: ⚠️ trước **Bẫy thi**.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"{_previous_turn_block(state)}"
@@ -464,9 +466,9 @@ def generate_general_chat(state: CCMGState) -> dict:
         "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
         "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
         "Tôi có thể giúp bạn:\n"
-        "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
-        "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
-        "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
+        "- Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
+        "- Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
+        "- Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
         "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
     )
 

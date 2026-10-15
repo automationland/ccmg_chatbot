@@ -42,7 +42,7 @@ def _format_qa_answer(
         parts.append(f"**Giải thích:**\n{explanation}")
 
     if reference:
-        parts.append(f"**Căn cứ pháp lý:**\n📌 {reference}")
+        parts.append(f"**Căn cứ pháp lý:**\n- {reference}")
 
     term_content = _unwrap_pipes(term_content)
     if term and term_content:

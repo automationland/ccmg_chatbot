@@ -56,6 +56,25 @@ class TestCitationCheck:
         ans = "Theo Điều 99 thì ...\n> \"Điều 4 quy định\""
         assert flag_unverified_citations(ans, self.ctx) == (ans, 0)
 
+    def test_bullet_citations_under_header_checked(self):
+        ans = (
+            "**Căn cứ pháp lý:**\n"
+            "- khoản 1, Điều 26 - Luật Kinh doanh bất động sản 2023\n"
+            "> \"trích dẫn\"\n"
+            "- khoản 2, Điều 4 - Luật Kinh doanh bất động sản 2023"
+        )
+        out, n = flag_unverified_citations(ans, self.ctx)
+        lines = out.split("\n")
+        assert n == 1
+        assert not lines[1].endswith(UNVERIFIED_MARK) and lines[3].endswith(UNVERIFIED_MARK)
+
+    def test_bullets_outside_citation_block_ignored(self):
+        ans = (
+            "**Căn cứ pháp lý:**\n- Điều 26 - Luật Kinh doanh bất động sản 2023\n\n"
+            "**Vì sao các phương án khác sai:**\n- B. Sai, Điều 99 quy định khác."
+        )
+        assert flag_unverified_citations(ans, self.ctx) == (ans, 0)
+
 
 class TestExpandTopArticles:
     """Top-N articles in rank order are replaced by their full text (all clauses, legal order)."""

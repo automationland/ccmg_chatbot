@@ -5,7 +5,7 @@ import re
 from langchain_core.language_models import BaseChatModel
 
 from app.agents.state import CCMGState
-from app.agents.helpers.llm_utils import _log_llm_usage
+from app.agents.helpers.llm_utils import _content_text, _log_llm_usage
 from app.schemas.qa import QAQueryV2
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ def _build_qa_convert_query(llm: BaseChatModel):
                 "content": _QA_CONVERT_PROMPT.format(query=query),
             }])
             _log_llm_usage(response, "qa_convert")
-            raw = response.content if isinstance(response.content, str) else str(response.content)
+            raw = _content_text(response.content)
             raw = raw.strip()
             if raw.startswith("```"):
                 raw = re.sub(r'^```(?:json)?\s*', '', raw)

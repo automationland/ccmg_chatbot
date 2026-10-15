@@ -128,8 +128,21 @@ class Settings(BaseSettings):
     chat_law_boost: bool = False
     # Generation context: replace the top-N retrieved articles by their full text (all clauses),
     # so exceptions/conditions in sibling clauses reach the LLM. 0 = off.
-    expand_top_articles: int = 3
-    expanded_article_max_chars: int = 3000
+    expand_top_articles: int = 2
+    expanded_article_max_chars: int = 2000
+    # Gemini occasionally stalls a request for 15–40s, and retrying the same model while it is overloaded
+    # does not help. So: one attempt with a per-call timeout, then switch to a different fallback model
+    # (library default is no timeout and 6 retries with 2s→4s→8s… backoff).
+    llm_timeout: float = 20.0
+    llm_max_retries: int = 1
+    llm_fallback_model: str = "gemini-3-flash-preview"  # empty = no fallback
+    llm_fallback_timeout: float = 20.0
+    # Fallback also failed (e.g. free-tier 429): one last primary attempt — a slow answer beats an error.
+    llm_last_attempt_timeout: float = 40.0
+    # Answers to stand-alone questions are reused for identical questions (in-memory, cleared on restart).
+    answer_cache_enabled: bool = True
+    answer_cache_ttl_seconds: int = 12 * 3600
+    answer_cache_max_items: int = 2000
     # Optional separate model for answer generation (generate / generate_overview); empty = LLM_MODEL.
     generate_llm_model: str = ""
     # Thinking token budget for the generate model (Gemini). None = model default; 0 = off.
