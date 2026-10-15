@@ -21,7 +21,7 @@ DI pattern:
 
 import asyncio
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -31,6 +31,7 @@ from pymongo import MongoClient
 from app.config.settings import get_settings
 from app.core.exceptions import ChatProcessingError, ChatValidationError
 from app.agents.graph import build_ccmg_graph
+from app.agents.helpers.llm_utils import _content_text
 from app.agents.helpers.patterns import _FOLLOWUP_REF_PATTERNS, _HISTORY_RECALL_PATTERNS, _LEGAL_KEYWORDS
 from app.agents.llm_provider import build_llm
 from app.agents.nodes.classify_query import _fold_for_intent
@@ -42,6 +43,10 @@ logger = logging.getLogger(__name__)
 
 # Answers that depend on data that can change, or on this session's history
 _UNCACHEABLE_QUERY_TYPES = {"land_price", "history_recall"}
+# Nodes whose LLM output is the answer itself (streamed to the client)
+_ANSWER_NODES = {"generate", "generate_overview", "generate_greeting"}
+# Nodes that finish right before answer generation starts
+_BEFORE_ANSWER_NODES = {"grade_documents", "overview_retrieve"}
 
 
 def _is_standalone(query: str, history: list) -> bool:
@@ -99,6 +104,93 @@ class LegalAgent:
         )
         logger.info(f"LegalAgent ready (CCMG StateGraph). LLM: {type(self.llm).__name__}")
 
+    @staticmethod
+    def _graph_input(request: Any) -> Dict[str, Any]:
+        return {
+            "messages": [{"role": "user", "content": request.query}],
+            "request_filters": getattr(request, "filters", None) or {},
+        }
+
+    async def _prepare(self, request: Any) -> Dict[str, Any]:
+        """Validate, resolve the session and look the question up in the answer cache."""
+        if not getattr(request, "query", "").strip():
+            raise ChatValidationError("Query must not be empty.")
+
+        user_id = getattr(request, "user_id", None)
+        session = self.chat_history_service.ensure_session(getattr(request, "session_id", None), user_id=user_id)
+        config = {"configurable": {"thread_id": session["id"]}}
+
+        cache_key = make_cache_key(request.query, getattr(request, "filters", None))
+        cacheable = False
+        cached = None
+        if self.answer_cache is not None:
+            state = await asyncio.to_thread(self.graph.get_state, config)
+            cacheable = _is_standalone(request.query, state.values.get("messages", []))
+            cached = self.answer_cache.get(cache_key) if cacheable else None
+
+        return {
+            "user_id": user_id, "session_id": session["id"], "config": config,
+            "cache_key": cache_key, "cacheable": cacheable, "cached": cached,
+        }
+
+    async def _serve_cached(self, ctx: Dict[str, Any], request: Any) -> Dict[str, Any]:
+        logger.info(f"[answer_cache] hit | query='{request.query[:80]}'")
+        # Keep the turn in conversation memory so follow-up questions still have context
+        await asyncio.to_thread(
+            self.graph.update_state,
+            ctx["config"],
+            {"messages": [HumanMessage(content=request.query), AIMessage(content=ctx["cached"]["answer"])]},
+            as_node="finalize",
+        )
+        return ctx["cached"]
+
+    @staticmethod
+    def _payload_from_state(response: Dict[str, Any]) -> Dict[str, Any]:
+        sources = []
+        seen_ids: set[str] = set()
+        for doc in response.get("retrieved_docs", []):
+            doc_id = doc.get("id", "")
+            if doc_id in seen_ids:
+                continue
+            seen_ids.add(doc_id)
+            sources.append(DocumentChunk(
+                id=doc_id,
+                content=doc.get("content", ""),
+                score=doc.get("score", 0.0),
+                metadata=doc.get("metadata", {}),
+            ).model_dump())
+
+        return {
+            "answer": response.get("generation", "Xin lỗi, tôi không nhận được phản hồi."),
+            "sources": sources,
+            "web_provider": response.get("web_provider", "serpapi"),
+            "web_context": response.get("web_text_blocks", []),
+            "web_context_markdown": response.get("web_markdown", ""),
+            "web_references": response.get("web_references", []),
+        }
+
+    def _finish(
+        self, ctx: Dict[str, Any], request: Any, payload: Dict[str, Any], response: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Cache a fresh answer when allowed, persist the turn, build the API result."""
+        if (
+            response is not None
+            and ctx["cacheable"]
+            and response.get("generation")
+            and response.get("query_type") not in _UNCACHEABLE_QUERY_TYPES
+        ):
+            self.answer_cache.set(ctx["cache_key"], payload)
+
+        self.chat_history_service.add_message(
+            ctx["session_id"], "user", request.query,
+            metadata={"filters": request.filters or {}},
+        )
+        self.chat_history_service.add_message(
+            ctx["session_id"], "assistant", payload["answer"],
+            sources=payload["sources"],
+        )
+        return {**payload, "session_id": ctx["session_id"], "user_id": ctx["user_id"], "query": request.query}
+
     async def process_message(self, request: Any) -> Dict[str, Any]:
         """
         Process user message through the CCMG StateGraph.
@@ -109,112 +201,55 @@ class LegalAgent:
           - messages: conversation history (managed by checkpointer)
         """
         try:
-            if not getattr(request, "query", "").strip():
-                raise ChatValidationError("Query must not be empty.")
+            ctx = await self._prepare(request)
+            if ctx["cached"] is not None:
+                return self._finish(ctx, request, await self._serve_cached(ctx, request), None)
 
-            user_id = getattr(request, "user_id", None)
-
-            session = self.chat_history_service.ensure_session(
-                getattr(request, "session_id", None),
-                user_id=user_id,
-            )
-            session_id = session["id"]
-
-            config = {
-                "configurable": {
-                    "thread_id": session_id,
-                }
-            }
-
-            cache_key = make_cache_key(request.query, getattr(request, "filters", None))
-            cacheable = False
-            cached = None
-            if self.answer_cache is not None:
-                state = await asyncio.to_thread(self.graph.get_state, config)
-                cacheable = _is_standalone(request.query, state.values.get("messages", []))
-                cached = self.answer_cache.get(cache_key) if cacheable else None
-
-            if cached is not None:
-                logger.info(f"[answer_cache] hit | query='{request.query[:80]}'")
-                # Keep the turn in conversation memory so follow-up questions still have context
-                await asyncio.to_thread(
-                    self.graph.update_state,
-                    config,
-                    {"messages": [HumanMessage(content=request.query), AIMessage(content=cached["answer"])]},
-                    as_node="finalize",
-                )
-                answer = cached["answer"]
-                sources = [DocumentChunk(**s) for s in cached["sources"]]
-                web_provider = cached["web_provider"]
-                web_context = cached["web_context"]
-                web_context_markdown = cached["web_context_markdown"]
-                web_references = cached["web_references"]
-            else:
-                response = await asyncio.to_thread(
-                    self.graph.invoke,
-                    {
-                        "messages": [{"role": "user", "content": request.query}],
-                        "request_filters": getattr(request, "filters", None) or {},
-                    },
-                    config,
-                )
-
-                answer = response.get("generation", "Xin lỗi, tôi không nhận được phản hồi.")
-                retrieved_docs = response.get("retrieved_docs", [])
-                web_provider = response.get("web_provider", "serpapi")
-                web_context = response.get("web_text_blocks", [])
-                web_context_markdown = response.get("web_markdown", "")
-                web_references = response.get("web_references", [])
-
-                sources = []
-                seen_ids: set[str] = set()
-                for doc in retrieved_docs:
-                    doc_id = doc.get("id", "")
-                    if doc_id in seen_ids:
-                        continue
-                    seen_ids.add(doc_id)
-                    sources.append(DocumentChunk(
-                        id=doc_id,
-                        content=doc.get("content", ""),
-                        score=doc.get("score", 0.0),
-                        metadata=doc.get("metadata", {}),
-                    ))
-
-                if cacheable and response.get("generation") and response.get("query_type") not in _UNCACHEABLE_QUERY_TYPES:
-                    self.answer_cache.set(cache_key, {
-                        "answer": answer,
-                        "sources": [s.model_dump() for s in sources],
-                        "web_provider": web_provider,
-                        "web_context": web_context,
-                        "web_context_markdown": web_context_markdown,
-                        "web_references": web_references,
-                    })
-
-            self.chat_history_service.add_message(
-                session_id, "user", request.query,
-                metadata={"filters": request.filters or {}},
-            )
-            self.chat_history_service.add_message(
-                session_id, "assistant", answer,
-                sources=[s.model_dump() for s in sources],
-            )
-
-            return {
-                "answer": answer,
-                "sources": [s.model_dump() for s in sources],
-                "web_provider": web_provider,
-                "web_context": web_context,
-                "web_context_markdown": web_context_markdown,
-                "web_references": web_references,
-                "session_id": session_id,
-                "user_id": user_id,
-                "query": request.query,
-            }
+            response = await asyncio.to_thread(self.graph.invoke, self._graph_input(request), ctx["config"])
+            return self._finish(ctx, request, self._payload_from_state(response), response)
 
         except ChatValidationError:
             raise
         except Exception as e:
             logger.error(f"Error processing message: {e}", exc_info=True)
+            raise ChatProcessingError(f"Legal agent failed: {e}") from e
+
+    async def process_message_stream(self, request: Any) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+        """
+        Same as process_message, but yields ("status" | "token" | "done", data) events: the answer
+        text as the LLM writes it, then the final post-processed result (replaces the streamed text).
+        """
+        try:
+            ctx = await self._prepare(request)
+            if ctx["cached"] is not None:
+                yield "done", self._finish(ctx, request, await self._serve_cached(ctx, request), None)
+                return
+
+            yield "status", {"stage": "searching"}
+            generating = False
+            final_state: Dict[str, Any] = {}
+            async for mode, data in self.graph.astream(
+                self._graph_input(request), ctx["config"], stream_mode=["messages", "updates", "values"],
+            ):
+                if mode == "updates":
+                    if not generating and any(node in data for node in _BEFORE_ANSWER_NODES):
+                        generating = True
+                        yield "status", {"stage": "generating"}
+                elif mode == "messages":
+                    chunk, meta = data
+                    if meta.get("langgraph_node") in _ANSWER_NODES:
+                        text = _content_text(chunk.content)
+                        if text:
+                            yield "token", {"text": text}
+                else:
+                    final_state = data
+
+            yield "done", self._finish(ctx, request, self._payload_from_state(final_state), final_state)
+
+        except ChatValidationError:
+            raise
+        except Exception as e:
+            logger.error(f"Error processing streamed message: {e}", exc_info=True)
             raise ChatProcessingError(f"Legal agent failed: {e}") from e
 
 

@@ -97,6 +97,37 @@ def generate_objectid() -> str:
 # ==========================================
 # Markdown Line-break Fixer
 # ==========================================
+_STREAM_STAGE_TEXT = {
+    "searching": "⏳ Đang tra cứu tài liệu...",
+    "generating": "✍️ Đang soạn câu trả lời...",
+}
+
+
+def stream_chat(payload: dict, placeholder) -> tuple[Optional[dict], Optional[str]]:
+    """POST /chat/stream and render the answer live; returns (final response, error)."""
+    streamed = ""
+    with requests.post(f"{API_URL}/chat/stream", json=payload, stream=True, timeout=120) as resp:
+        if resp.status_code != 200:
+            return None, f"Lỗi API [{resp.status_code}]: {resp.text}"
+        resp.encoding = "utf-8"
+        event = None
+        for line in resp.iter_lines(decode_unicode=True):
+            if line.startswith("event:"):
+                event = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data = json.loads(line[len("data:"):])
+                if event == "status":
+                    placeholder.markdown(_STREAM_STAGE_TEXT.get(data.get("stage"), "⏳ Đang xử lý..."))
+                elif event == "token":
+                    streamed += data.get("text", "")
+                    placeholder.markdown(format_md(streamed) + " ▌")
+                elif event == "done":
+                    return data, None
+                elif event == "error":
+                    return None, data.get("detail", "Không có câu trả lời.")
+    return None, "Mất kết nối trước khi nhận đủ câu trả lời."
+
+
 def format_md(text: str) -> str:
     """Đảm bảo mỗi \\n trong text từ LLM đều được render xuống dòng trong markdown."""
     text = normalize_display_text(text)
@@ -385,10 +416,9 @@ if page == "Chat Assistant":
                     "query": question,
                     "session_id": st.session_state["session_id"],
                 }
-                response = requests.post(f"{API_URL}/chat/", json=payload, timeout=120)
+                data, stream_error = stream_chat(payload, placeholder)
 
-                if response.status_code == 200:
-                    data = response.json()
+                if data is not None:
                     answer = data.get("answer", "Không có câu trả lời.")
                     citations = data.get("sources", [])
                     web_provider = data.get("web_provider", "serpapi")
@@ -456,7 +486,7 @@ if page == "Chat Assistant":
                         "web_references": web_references,
                     })
                 else:
-                    err = f"Lỗi API [{response.status_code}]: {response.text}"
+                    err = stream_error
                     placeholder.markdown(f"**Lỗi:** {err}")
                     st.session_state["chat_history"].append({"role": "assistant", "content": f"Lỗi: {err}"})
             except requests.exceptions.RequestException as e:
