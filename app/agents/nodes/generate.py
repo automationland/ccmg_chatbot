@@ -351,7 +351,19 @@ def _build_generate(llm: BaseChatModel):
         if weak_context:
             logger.info("[generate] weak context (grade=irrelevant) → answering with caveat")
 
+        # Asked from a test: the exam's own answer is authoritative — explain it, don't pick another one
+        official = state.get("exam_correct_answer") if query_type == "qa" else ""
+        official_note = (
+            f"ĐÁP ÁN CHÍNH THỨC CỦA ĐỀ: phương án {official}. Dòng 'Đáp án đúng' BẮT BUỘC là phương án {official}, "
+            "không tự chọn phương án khác. Giải thích vì sao phương án này đúng và vì sao các phương án khác sai "
+            "dựa trên tài liệu RAG; phần nào tài liệu chưa có căn cứ thì nói rõ, nhưng vẫn giữ đáp án chính thức.\n\n"
+            if official else ""
+        )
+        if official:
+            logger.info(f"[generate] official exam answer {official} → explaining it")
+
         user_content = (
+            f"{official_note}"
             f"{weak_context_note}"
             f"{intent_block}"
             "Yêu cầu nguồn tham khảo:\n"

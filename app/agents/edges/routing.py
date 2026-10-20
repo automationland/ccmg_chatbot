@@ -36,6 +36,12 @@ def route_after_qa_search(state: CCMGState) -> Literal["qa_format_result", "retr
     result = state.get("qa_search_result")
     threshold = get_settings().qa_score_threshold
 
+    # A stored QA answer uses the dataset's option letters; the learner's test shuffles them,
+    # so with an official answer we explain it through RAG under the learner's own labels.
+    if state.get("exam_correct_answer"):
+        logger.info(f"[route] qa_search → retrieve (official answer {state['exam_correct_answer']} given)")
+        return "retrieve"
+
     if result and result.score >= threshold:
         logger.info(f"[route] qa_search → qa_format_result (score={result.score:.4f})")
         return "qa_format_result"

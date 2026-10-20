@@ -43,6 +43,14 @@ class ChatRequest(BaseModel):
     )
     top_k: int = Field(5, ge=1, le=20, description="Number of relevant documents to retrieve (default: 5)")
     filters: Optional[Dict[str, Any]] = Field(None, description="Metadata filters for search")
+    correct_answer_text: Optional[str] = Field(
+        None,
+        description=(
+            "Text of the exam's official correct option, sent when a learner asks about a question from a test. "
+            "Matched against the 'A. …' lines of `query` (options are shuffled in the mini app, so a letter "
+            "would be ambiguous); the bot then explains that answer instead of picking its own."
+        ),
+    )
 
 
 class ChatResponse(BaseModel):

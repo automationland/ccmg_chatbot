@@ -21,6 +21,7 @@ DI pattern:
 
 import asyncio
 import logging
+import re
 from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 from langchain_core.language_models import BaseChatModel
@@ -48,6 +49,24 @@ _UNCACHEABLE_QUERY_TYPES = {"land_price", "history_recall"}
 _ANSWER_NODES = {"generate", "generate_overview", "generate_greeting"}
 # Nodes that finish right before answer generation starts
 _BEFORE_ANSWER_NODES = {"grade_documents", "overview_retrieve"}
+
+
+_OPTION_LINE = re.compile(r"^\s*([A-E])[\.\)]\s*(.+?)\s*$", re.MULTILINE)
+
+
+def _normalize_option(text: Optional[str]) -> str:
+    return re.sub(r"[\W_]+", " ", text or "").strip().casefold()
+
+
+def _official_label(query: str, correct_answer_text: Optional[str]) -> str:
+    """Label ("B") of the option in `query` whose text is the exam's correct answer, "" if none matches."""
+    target = _normalize_option(correct_answer_text)
+    if not target:
+        return ""
+    for label, text in _OPTION_LINE.findall(query or ""):
+        if _normalize_option(text) == target:
+            return label.upper()
+    return ""
 
 
 def _is_standalone(query: str, history: list) -> bool:
@@ -111,6 +130,8 @@ class LegalAgent:
         return {
             "messages": [{"role": "user", "content": request.query}],
             "request_filters": getattr(request, "filters", None) or {},
+            # always set (also to ""), so a previous turn's official answer never leaks into this one
+            "exam_correct_answer": _official_label(request.query, getattr(request, "correct_answer_text", None)),
         }
 
     async def _prepare(self, request: Any) -> Dict[str, Any]:
@@ -123,7 +144,10 @@ class LegalAgent:
         config = {"configurable": {"thread_id": session["id"]}}
         history = await self._load_history(config, session["id"])
 
-        cache_key = make_cache_key(request.query, getattr(request, "filters", None))
+        official = _official_label(request.query, getattr(request, "correct_answer_text", None))
+        cache_key = make_cache_key(
+            request.query, {**(getattr(request, "filters", None) or {}), **({"official": official} if official else {})},
+        )
         cacheable = False
         cached = None
         if self.answer_cache is not None:
