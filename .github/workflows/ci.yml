@@ -27,7 +27,7 @@ jobs:
         # CPU-only torch: the default CUDA build is several GB and the tests never use a GPU
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements-backend.txt pytest
+          pip install -r requirements-backend.txt pytest openpyxl tqdm
 
       - name: Unit tests
         # Excluded: tests that call live Gemini / Qdrant / web search (need keys + network) —
