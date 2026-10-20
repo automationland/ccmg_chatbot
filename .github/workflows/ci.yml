@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, production]
+  workflow_dispatch:
+    inputs:
+      run_eval:
+        description: "Also run the 100-question answer-quality check (calls Gemini + Qdrant)"
+        type: boolean
+        default: false
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-backend.txt
+
+      - name: Install dependencies
+        # CPU-only torch: the default CUDA build is several GB and the tests never use a GPU
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-backend.txt pytest
+
+      - name: Unit tests
+        # Excluded: tests that call live Gemini / Qdrant / web search (need keys + network) —
+        # answer quality is covered by the eval job below.
+        run: >
+          pytest tests -q -p no:cacheprovider
+          --ignore=tests/test_ccmg_evaluation.py
+          --ignore=tests/smoke_test.py
+          --ignore=tests/test_tavily_integration.py
+          --ignore=tests/test_web_search_e2e.py
+          --ignore=tests/test_cross_ref_lookup.py
+          --ignore=tests/test_qdrant_filter.py
+          --ignore=tests/test_parameter_metrics.py
+
+  answer-quality:
+    # Manual only: each run makes ~150 Gemini calls. Needs the secret CCMG_ENV = the backend .env.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-backend.txt
+
+      - name: Install dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-backend.txt
+
+      - name: Write .env from secret
+        run: printf '%s\n' "$CCMG_ENV" > .env
+        env:
+          CCMG_ENV: ${{ secrets.CCMG_ENV }}
+
+      - name: Answer-quality regression (data/eval_100_cases.json)
+        # Paced to stay under the free-tier 15 calls/min the prod key shares.
+        # Baseline 2026-10-20: accuracy 92%, citation 53% — thresholds leave room for LLM variance.
+        run: python scripts/eval_regression.py --per-minute 6 --min-accuracy 0.88 --min-citation 0.48 --out eval_report.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: eval_report.json

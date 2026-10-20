@@ -161,10 +161,10 @@ class TestPointChunking:
     def test_point_chunk_id_format(self, law_meta):
         text = (
             "Điều 1. Tên điều\n"
-            "1. Nội dung khoản:\n"
-            "a) Điểm a.\n"
-            "b) Điểm b.\n"
-            "c) Điểm c.\n"
+            "1. Tổ chức, cá nhân kinh doanh bất động sản phải đáp ứng các điều kiện sau đây:\n"
+            "a) Thành lập doanh nghiệp theo quy định của pháp luật về doanh nghiệp.\n"
+            "b) Công khai thông tin về doanh nghiệp và bất động sản đưa vào kinh doanh.\n"
+            "c) Chỉ kinh doanh bất động sản đủ điều kiện theo quy định của Luật này.\n"
         )
         chunks, stats = chunk(text, law_meta)
 
@@ -179,9 +179,9 @@ class TestPointChunking:
             "1. Hợp đồng được quy định như sau:\n"
             "a) Hợp đồng phải lập thành văn bản.\n"
             "b) Hợp đồng phải có chữ ký các bên.\n"
-            "2. Nội dung khác:\n"
-            "a) Mục a của khoản 2.\n"
-            "b) Mục b của khoản 2.\n"
+            "2. Hợp đồng không có hiệu lực trong các trường hợp sau đây:\n"
+            "a) Hợp đồng được giao kết khi bất động sản chưa đủ điều kiện đưa vào kinh doanh.\n"
+            "b) Hợp đồng có nội dung vi phạm điều cấm của luật hoặc trái đạo đức xã hội.\n"
         )
         chunks, stats = chunk(text, law_meta)
 
@@ -203,7 +203,7 @@ class TestPointChunking:
             "1. Khoản:\n"
             "a. Điểm a dùng dấu chấm không có ngoặc.\n"
             "b. Điểm b dùng dấu chấm không có ngoặc.\n"
-            "c) Điểm c dùng ngoặc đơn.\n"
+            "c) Điểm c dùng ngoặc đơn, nội dung dài như văn bản thật.\n"
         )
         chunks, stats = chunk(text, law_meta)
         ids = [c["id"] for c in chunks]
@@ -246,8 +246,8 @@ class TestClauseWithoutPoints:
     def test_clause_without_points(self, law_meta):
         text = (
             "Điều 10. Phạm vi điều chỉnh\n"
-            "1. Luật này áp dụng cho việc giao dịch nhà ở.\n"
-            "2. Luật này không áp dụng cho nhà ở công vụ.\n"
+            "1. Luật này áp dụng cho việc giao dịch nhà ở giữa tổ chức, cá nhân trong nước.\n"
+            "2. Luật này không áp dụng cho việc quản lý, sử dụng nhà ở công vụ của Nhà nước.\n"
         )
         chunks, stats = chunk(text, law_meta)
 
@@ -316,7 +316,7 @@ class TestEdgeCases:
             "Điều 1. Tên điều\n"
             "Nội dung mở đầu thông thường của điều này.\n"
             "1. Điều kiện quy định như sau:\n"
-            "a) Điểm a.\n"
+            "a) Có năng lực hành vi dân sự đầy đủ theo quy định của Bộ luật Dân sự.\n"
         )
         chunks, stats = chunk(text, law_meta)
         ids = [c["id"] for c in chunks]

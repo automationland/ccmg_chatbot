@@ -18,11 +18,11 @@ class FakeRepo:
         self._sessions: dict = {}
         self._counter: int = 0
 
-    def create_session(self, title: str = "New Chat") -> dict:
+    def create_session(self, title: str = "New Chat", user_id=None) -> dict:
         self._counter += 1
         session_id = f"fakesession{self._counter:04d}"
         now = datetime.now(timezone.utc).isoformat()
-        session = {"id": session_id, "title": title, "messages": [], "created_at": now, "updated_at": now}
+        session = {"id": session_id, "title": title, "user_id": user_id, "messages": [], "created_at": now, "updated_at": now}
         self._sessions[session_id] = session
         return session
 
@@ -32,8 +32,8 @@ class FakeRepo:
     def delete_session(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
 
-    def get_all_sessions(self) -> list:
-        return list(self._sessions.values())
+    def get_all_sessions(self, user_id=None) -> list:
+        return [s for s in self._sessions.values() if user_id is None or s.get("user_id") == user_id]
 
     def add_message(self, session_id: str, role: str, content: str, *, sources=None, metadata=None) -> None:
         if session_id in self._sessions:
