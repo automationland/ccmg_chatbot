@@ -1,4 +1,7 @@
-"""Post-generation check: every 📌 citation must point to an article present in the RAG context."""
+"""Post-generation check: every citation must point to an article present in the RAG context.
+
+Citation lines are "- ..." bullets under a "**Căn cứ pháp lý:**" header, or legacy "📌 ..." lines.
+"""
 import logging
 import re
 
@@ -7,6 +10,7 @@ from app.agents.helpers.retrieval import _extract_law_id
 logger = logging.getLogger(__name__)
 
 _ARTICLE_REF = re.compile(r"Điều\s+(\d+)", re.IGNORECASE)
+_CITATION_HEADER = re.compile(r"^\**\s*(?:Căn cứ pháp lý|Cơ sở pháp lý|Căn cứ)\s*:?\s*\**\s*:?\s*$", re.IGNORECASE)
 UNVERIFIED_MARK = " ⚠️ *(chưa đối chiếu được với tài liệu tra cứu — cần kiểm tra lại)*"
 
 
@@ -16,7 +20,7 @@ def _law_family(law_id: str | None) -> str | None:
 
 
 def flag_unverified_citations(answer: str, context_docs: list[dict]) -> tuple[str, int]:
-    """Mark 📌 lines whose (law, article) is not among the context docs. Returns (answer, n_flagged)."""
+    """Mark citation lines whose (law, article) is not among the context docs. Returns (answer, n_flagged)."""
     known: set[tuple[str | None, str]] = set()
     for doc in context_docs:
         meta = doc.get("metadata", {})
@@ -26,9 +30,16 @@ def flag_unverified_citations(answer: str, context_docs: list[dict]) -> tuple[st
 
     flagged = 0
     lines = []
+    in_citation_block = False
     for line in answer.split("\n"):
         stripped = line.strip()
-        articles = _ARTICLE_REF.findall(stripped) if stripped.startswith("📌") else []
+        # The block lasts until the first non-empty line that is not a bullet or a "> quote"
+        if _CITATION_HEADER.match(stripped.lstrip("📌").strip()):
+            in_citation_block = True
+        elif stripped and not stripped.startswith(("-", ">")):
+            in_citation_block = False
+        is_citation = stripped.startswith("📌") or (in_citation_block and stripped.startswith("-"))
+        articles = _ARTICLE_REF.findall(stripped) if is_citation else []
         if articles:
             law = _law_family(_extract_law_id(stripped))
             verified = all(

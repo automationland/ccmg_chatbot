@@ -96,12 +96,14 @@ class TestGenerateWeakContext:
         assert "chưa có đủ dữ liệu" not in out["generation"]
         assert "có thể không khớp hoàn toàn" in llm.invoke.call_args[0][0][1]["content"]
 
-    def test_irrelevant_qa_keeps_fallback(self):
-        llm = _llm_returning("x")
+    def test_irrelevant_qa_answers_with_caveat_but_is_not_persisted(self):
+        """Exam question + weak context → answered with the caveat, but never saved as a QARecord."""
+        llm = _llm_returning("**Đáp án đúng: B. ...**")
         state = {"query": "câu hỏi", "query_type": "qa", "retrieved_docs": self._docs, "docs_relevant": False}
         out = _build_generate(llm)(state)
-        assert "chưa có đủ dữ liệu" in out["generation"]
-        llm.invoke.assert_not_called()
+        assert "chưa có đủ dữ liệu" not in out["generation"]
+        assert "có thể không khớp hoàn toàn" in llm.invoke.call_args[0][0][1]["content"]
+        assert "qa_record" not in out
 
     def test_relevant_context_has_no_caveat(self):
         llm = _llm_returning("ok")

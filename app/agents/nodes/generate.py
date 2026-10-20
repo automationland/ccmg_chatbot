@@ -9,7 +9,7 @@ from app.agents.state import CCMGState
 from app.agents.prompts import CCMG_SYSTEM_PROMPT
 from app.agents.tools.land_price_tool import lookup_land_price
 from app.agents.helpers.retrieval import _prepare_docs_for_generation, _prepare_web_context
-from app.agents.helpers.llm_utils import _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
+from app.agents.helpers.llm_utils import _content_text, _invoke_llm_with_limit, _answer_token_limit, _log_llm_usage, _dump_prompt_trace
 from app.agents.helpers.sanitize import _sanitize_web_source_phrasing, _postprocess_generated_answer, _append_disclaimer
 from app.agents.helpers.citation_check import flag_unverified_citations
 from app.agents.helpers.history import _build_history_context
@@ -44,7 +44,7 @@ def _handle_land_price(query: str, llm: BaseChatModel) -> dict:
 
     tool_calls = getattr(response, "tool_calls", None)
     if not tool_calls:
-        content = response.content if isinstance(response.content, str) else str(response.content)
+        content = _content_text(response.content)
         return {"generation": content}
 
     messages.append(response)
@@ -58,7 +58,7 @@ def _handle_land_price(query: str, llm: BaseChatModel) -> dict:
         })
 
     final = llm_with_tools.invoke(messages)
-    content = final.content if isinstance(final.content, str) else str(final.content)
+    content = _content_text(final.content)
     return {"generation": content}
 
 
@@ -242,11 +242,12 @@ def _build_generate(llm: BaseChatModel):
                 query = f"{qa_query.question}\n\nCác phương án:\n{options_str}"
         docs = state.get("retrieved_docs", [])
         docs_relevant = state.get("docs_relevant", True)
-        # Grade threshold is only a weak relevance signal → still answer from weak context (except qa,
-        # whose answers are persisted as QARecords)
+        # Grade threshold is only a weak relevance signal → still answer from weak context, with a caveat.
+        # An exam question answered from weak context is not persisted as a QARecord (see below):
+        # refusing it outright left learners with no answer on ~8% of the eval set.
         weak_context = bool(docs) and not docs_relevant
 
-        if not docs or (weak_context and query_type == "qa"):
+        if not docs:
             logger.info("[generate] fallback triggered due to empty or irrelevant context")
             result = {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
             if query_type == "qa":
@@ -312,11 +313,11 @@ def _build_generate(llm: BaseChatModel):
         if query_type == "qa":
             intent_block = (
                 "CÁCH TRÌNH BÀY (CÂU HỎI TRẮC NGHIỆM) — đúng mẫu, không mở bài, không lặp lại câu hỏi:\n\n"
-                "🎯 **Đáp án đúng: [chữ cái]. [Nội dung phương án đúng]**\n\n"
-                "📌 **Căn cứ pháp lý:**\n"
-                "📌 [điểm x], khoản [y], Điều [z] - [Tên luật]\n"
+                "**Đáp án đúng: [chữ cái]. [Nội dung phương án đúng]**\n\n"
+                "**Căn cứ pháp lý:**\n"
+                "- [điểm x], khoản [y], Điều [z] - [Tên luật]\n"
                 "> \"[Trích 1 câu then chốt của điều luật từ tài liệu RAG]\"\n\n"
-                "💡 **Giải thích:** [1–2 câu vì sao đáp án đúng]\n\n"
+                "**Giải thích:** [1–2 câu vì sao đáp án đúng]\n\n"
                 "**Vì sao các phương án khác sai:**\n"
                 "- [chữ cái]. [lý do sai trong 1 câu: sai số liệu / sai thẩm quyền / nhầm đối tượng]\n\n"
                 "⚠️ **Bẫy thi:** [1 câu, chỉ khi có điểm dễ nhầm]\n\n"
@@ -327,13 +328,18 @@ def _build_generate(llm: BaseChatModel):
                 "- Không tiêu đề mục, không 'Đáp án đúng', không 'Kết luận trọng tâm' / 'Phân tích chuyên sâu'. "
                 "Câu đầu tiên là câu trả lời.\n"
                 "- Chọn MỘT mẫu: (a) Có/Không → bắt đầu bằng 'Có.'/'Không.'; (b) số liệu, thời hạn, mức tiền → "
-                "IN ĐẬM con số ngay câu đầu; (c) liệt kê → câu dẫn nêu số lượng + gạch đầu dòng ngắn; "
+                "IN ĐẬM con số ngay câu đầu; (c) liệt kê → câu dẫn nêu số lượng + mỗi ý một gạch đầu dòng "
+                "'**Tên ý**: tối đa 1 câu ngắn (chỉ khi tên ý chưa rõ nghĩa)', liệt kê ĐẦY ĐỦ mọi ý từ TẤT CẢ tài liệu RAG liên quan "
+                "(văn bản khác nhau → tách nhóm in đậm), không gộp ý, không khái quát thay cho danh sách; "
+                "CHỈ liệt kê ý có trong tài liệu RAG, không tự thêm ý từ hiểu biết riêng; "
                 "(d) thủ tục → 'Gồm n bước:' + các bước đánh số; (e) so sánh → bảng nhỏ; "
                 "(f) tình huống → kết luận 1 câu + 'Lý do:' 2–3 câu.\n"
-                "- Sau phần trả lời: mỗi căn cứ một dòng `📌 [điểm x], khoản [y], Điều [z] - [Tên luật]`; chỉ trích "
+                "- Sau phần trả lời: dòng `**Căn cứ pháp lý:**` rồi mỗi căn cứ một gạch đầu dòng "
+                "`- [điểm x], khoản [y], Điều [z] - [Tên luật]`; chỉ trích "
                 "nguyên văn (tối đa 1 câu, > \"...\") khi câu chữ quyết định đúng sai. Rồi `⚠️ **Bẫy thi:**` 1 câu, "
                 "CHỈ khi có điểm thật sự dễ nhầm.\n"
-                "- Mỗi ý chỉ nói MỘT lần. Độ dài: câu đơn giản khoảng 60–150 chữ; nhiều ý tối đa khoảng 250 chữ.\n\n"
+                "- Mỗi ý chỉ nói MỘT lần. Độ dài: Có/Không, số liệu khoảng 60–150 chữ; liệt kê / nhiều ý / "
+                "tình huống khoảng 120–250 chữ — gọn nhưng không bỏ ý.\n\n"
             )
 
         weak_context_note = (
@@ -345,7 +351,19 @@ def _build_generate(llm: BaseChatModel):
         if weak_context:
             logger.info("[generate] weak context (grade=irrelevant) → answering with caveat")
 
+        # Asked from a test: the exam's own answer is authoritative — explain it, don't pick another one
+        official = state.get("exam_correct_answer") if query_type == "qa" else ""
+        official_note = (
+            f"ĐÁP ÁN CHÍNH THỨC CỦA ĐỀ: phương án {official}. Dòng 'Đáp án đúng' BẮT BUỘC là phương án {official}, "
+            "không tự chọn phương án khác. Giải thích vì sao phương án này đúng và vì sao các phương án khác sai "
+            "dựa trên tài liệu RAG; phần nào tài liệu chưa có căn cứ thì nói rõ, nhưng vẫn giữ đáp án chính thức.\n\n"
+            if official else ""
+        )
+        if official:
+            logger.info(f"[generate] official exam answer {official} → explaining it")
+
         user_content = (
+            f"{official_note}"
             f"{weak_context_note}"
             f"{intent_block}"
             "Yêu cầu nguồn tham khảo:\n"
@@ -362,7 +380,10 @@ def _build_generate(llm: BaseChatModel):
             "điều/khoản và trích nội dung từ RAG.\n"
             "9) BẮT BUỘC chỉ xuất DUY NHẤT MỘT câu trả lời hoàn chỉnh theo đúng cách trình bày ở trên. "
             "Tuyệt đối không xuất nhiều phiên bản, không tự tranh luận mâu thuẫn hay viết 'Cập nhật lại', 'Phân tích lại'.\n"
-            "10) Không sao chép dài điều luật; không nhắc lại cùng một nội dung ở nhiều chỗ.\n\n"
+            "10) Không sao chép dài điều luật; không nhắc lại cùng một nội dung ở nhiều chỗ.\n"
+            "11) Khi liệt kê: mỗi ý phải có trong tài liệu RAG bên dưới; không tự thêm giấy tờ/điều kiện/khoản "
+            "nào từ hiểu biết riêng; chỉ trích căn cứ đúng điểm/khoản/Điều có trong tài liệu RAG.\n"
+            "12) KHÔNG dùng emoji/icon trang trí (🎯 📌 💡 ✅ …); ngoại lệ duy nhất: ⚠️ trước **Bẫy thi**.\n\n"
             f"Tài liệu pháp luật nội bộ (RAG):\n{context}\n\n"
             f"Ngữ liệu bổ sung để đối chiếu (chỉ dùng nội bộ, không nêu nguồn này trong câu trả lời):\n{web_context}\n\n"
             f"{_previous_turn_block(state)}"
@@ -404,7 +425,9 @@ def _build_generate(llm: BaseChatModel):
         logger.info(f"[generate] qa_answer={qa_answer.dict()}")
 
         result = {"generation": answer, "qa_answer": qa_answer}
-        if query_type == "qa":
+        if query_type == "qa" and weak_context:
+            logger.info("[generate] qa answered from weak context → not persisted as QARecord")
+        elif query_type == "qa":
             qa_record = _build_qa_record(state, qa_answer)
             result["qa_record"] = qa_record
             
@@ -458,9 +481,9 @@ def generate_general_chat(state: CCMGState) -> dict:
         "Xin lỗi, tôi là **Trợ lý Ôn thi CCMG** — chỉ hỗ trợ các câu hỏi liên quan đến "
         "pháp luật bất động sản và ôn thi Chứng chỉ Hành nghề Môi giới Bất động sản.\n\n"
         "Tôi có thể giúp bạn:\n"
-        "- 📝 Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
-        "- 📖 Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
-        "- 💡 Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
+        "- Giải thích câu hỏi trắc nghiệm từ bộ đề thi sát hạch\n"
+        "- Tra cứu điều khoản luật (VD: *Điều 61 Luật Kinh doanh BĐS 2023*)\n"
+        "- Giải thích khái niệm pháp lý (VD: *Bất động sản là gì?*, *Quyền sử dụng đất*)\n\n"
         "Vui lòng đặt câu hỏi liên quan đến các nội dung trên!"
     )
 

@@ -44,6 +44,14 @@ def _sanitize_web_source_phrasing(answer: str) -> str:
     return sanitized.strip()
 
 
+# Section headers the answer templates use (prompts.py / generate.py); "Bẫy thi" keeps its ⚠️ prefix
+_SECTION_HEADERS = (
+    "Căn cứ pháp lý|Cơ sở pháp lý|Giải thích|Vì sao các phương án khác sai|Tại sao các đáp án khác sai"
+    "|Trả lời ngắn gọn|Kết luận trọng tâm|Tổng quan|Các văn bản chính|Mối quan hệ giữa các luật"
+    "|Bạn có thể hỏi tiếp|Chưa đủ căn cứ"
+)
+
+
 def _in_table_row(text: str, pos: int) -> bool:
     line_start = text.rfind("\n", 0, pos) + 1
     return text[line_start:pos].lstrip().startswith("|")
@@ -77,6 +85,15 @@ def _postprocess_generated_answer(answer: str, query_type: str) -> str:
     text = re.sub(r"([^\n])\s*(💡\s*\*\*Phân tích chuyên sâu\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
     text = re.sub(r"([^\n])\s*(⚠️\s*\*\*Lưu ý thực tiễn & Bẫy thi\b)", r"\1\n\n\2", text, flags=re.IGNORECASE)
 
+    # Tiêu đề mục in đậm (không còn icon đứng trước) luôn bắt đầu một đoạn mới, kể cả khi model
+    # viết dính vào câu trước: "…khác.**Giải thích:**" → "…khác.\n\n**Giải thích:**".
+    # "**Đáp án: [B]**Căn cứ pháp lý:**" (thiếu ** mở) → giữ nguyên bold của dòng đáp án.
+    text = re.sub(rf"(\*\*[^*\n]+\*\*)((?:{_SECTION_HEADERS})[^*\n]{{0,60}}:\*\*)", r"\1\n\n**\2", text, flags=re.IGNORECASE)
+    # (an icon right before the header — "📌 **Căn cứ pháp lý:**" — stays attached to it)
+    text = re.sub(rf"([^\s📌🎯💡⚠️])[ \t]*(\*\*(?:{_SECTION_HEADERS})[^*\n]{{0,60}}:\*\*)", r"\1\n\n\2", text, flags=re.IGNORECASE)
+    # Dòng căn cứ kiểu cũ "📌 …" dính vào câu trước
+    text = re.sub(r"([^\n])[ \t]*(📌)", r"\1\n\n\2", text)
+
     # Giữ bullet point và tiêu đề con cùng nằm trên 1 dòng
     # Chỉ nối khi dòng trên là ký hiệu bullet đứng một mình ("-", "*", "•"). Trước đây "[*-•]" là một
     # KHOẢNG ký tự (gần như mọi chữ) nên tiêu đề in đậm "**1. Quyền...**" bị dính vào cuối dòng trước.
@@ -103,7 +120,7 @@ def _append_disclaimer(answer: str, query_type: str) -> str:
     if not answer or query_type in {"greeting", "general_chat"}:
         return answer
 
-    if "QBroker AI" in answer:
+    if "Q-Broker AI" in answer or "QBroker AI" in answer:  # model or a cached answer already has it
         return answer
 
     disclaimer = "\n\n---\n\nThông tin tham khảo từ Q-Broker AI, không thay thế tư vấn của luật sư."

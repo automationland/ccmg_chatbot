@@ -21,6 +21,7 @@ class CCMGState(TypedDict):
     web_references: list[dict[str, str]]  # compact web reference list for UI
     conversation_summary: str      # rolling LLM-generated summary
     is_followup: bool              # force rewrite for follow-up context
+    exam_correct_answer: str       # official answer label ("B") of an exam question asked from a test, "" if none
     qa_query_v2: QAQueryV2 | None
     qa_search_result: QASearchResult | None
     qa_answer: QAAnswer | None

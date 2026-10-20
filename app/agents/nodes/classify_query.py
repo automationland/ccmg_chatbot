@@ -25,7 +25,7 @@ from app.agents.helpers.patterns import (
     _OVERVIEW_MAX_LAWS,
 )
 from app.agents.helpers.retrieval import _extract_law_id
-from app.agents.helpers.llm_utils import _log_llm_usage
+from app.agents.helpers.llm_utils import _content_text, _log_llm_usage
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,11 @@ def _fold_for_intent(text: str) -> str:
     normalized = unicodedata.normalize("NFD", text or "")
     without_marks = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
     return without_marks.replace("đ", "d").replace("Đ", "D").lower()
+
+
+def _is_short_vague(query: str) -> bool:
+    """A very short question naming no law ("Điều kiện thế nào?") leans on the previous turn."""
+    return len(query.split()) <= 4 and not any(pattern.search(query) for _, pattern in _LAW_PATTERNS)
 
 
 def _is_overview_query(query: str, query_folded: str) -> bool:
@@ -162,7 +167,9 @@ def _build_classify_query(llm: BaseChatModel):
         has_legal_kw = bool(_LEGAL_KEYWORDS.search(query_stripped))
         has_history = len(state.get("messages", [])) > 1
         has_followup_ref = bool(_FOLLOWUP_REF_PATTERNS.search(query_stripped))
-        is_context_dependent_followup = has_history and (has_followup_ref or not has_legal_kw)
+        is_context_dependent_followup = has_history and (
+            has_followup_ref or not has_legal_kw or _is_short_vague(query_stripped)
+        )
 
         if has_legal_kw:
             logger.info(
@@ -188,7 +195,7 @@ def _build_classify_query(llm: BaseChatModel):
                 "content": _CLASSIFY_PROMPT.format(query=query_stripped[:200]),
             }])
             _log_llm_usage(response, "classify")
-            raw = response.content if isinstance(response.content, str) else str(response.content)
+            raw = _content_text(response.content)
             raw = raw.strip().lower()
 
             if "overview" in raw:

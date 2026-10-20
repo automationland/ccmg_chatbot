@@ -30,6 +30,12 @@ class FakeGraph:
             raise current
         return current
 
+    def get_state(self, config):
+        return SimpleNamespace(values={"messages": []})
+
+    def update_state(self, config, values, as_node=None):
+        pass
+
 
 class _FakeRepo:
     """In-memory repo for legal agent tests (no real MongoDB needed)."""
@@ -167,10 +173,12 @@ def test_process_message_isolates_unrelated_sessions(monkeypatch):
     assert fake_graph.calls[0][0] == {
         "messages": [{"role": "user", "content": "A"}],
         "request_filters": {},
+        "exam_correct_answer": "",
     }
     assert fake_graph.calls[1][0] == {
         "messages": [{"role": "user", "content": "B"}],
         "request_filters": {},
+        "exam_correct_answer": "",
     }
 
 

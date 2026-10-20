@@ -87,12 +87,16 @@ class TestExtractQuery:
 
 class TestClassifyQuery:
     def test_mcq_with_cau_pattern(self):
+        """'Câu 15.' alone is not an exam question: without options it is a normal concept question."""
         result = classify_query(_make_state(query="Câu 15. Thời hạn sở hữu nhà ở là bao lâu?"))
-        assert result["query_type"] == "mcq"
+        assert result["query_type"] == "concept"
 
     def test_mcq_with_options(self):
-        result = classify_query(_make_state(query="A. 50 năm  B. 70 năm  C. Vĩnh viễn  D. Không xác định"))
-        assert result["query_type"] == "mcq"
+        """Options + a legal stem → the exam-question (qa) branch."""
+        result = classify_query(_make_state(
+            query="Thời hạn sở hữu nhà chung cư theo Luật Nhà ở? A. 50 năm  B. 70 năm  C. Vĩnh viễn  D. Không xác định"
+        ))
+        assert result["query_type"] == "qa"
 
     def test_lookup_with_dieu(self):
         result = classify_query(_make_state(query="Điều 19 Luật Nhà ở 2023"))
@@ -176,8 +180,8 @@ class TestGradeDocuments:
 
     def test_low_score_docs_irrelevant(self):
         docs = [
-            {"id": "1", "content": "test", "score": 0.70, "metadata": {}},
-            {"id": "2", "content": "test", "score": 0.69, "metadata": {}},
+            {"id": "1", "content": "test", "score": GRADE_TOP1_MIN_COSINE - 0.01, "metadata": {}},
+            {"id": "2", "content": "test", "score": GRADE_TOP1_MIN_COSINE - 0.02, "metadata": {}},
         ]
         result = grade_documents(_make_state(retrieved_docs=docs))
         assert result["docs_relevant"] is False
@@ -312,13 +316,22 @@ class TestConversationMemory:
         graph = build_ccmg_graph(llm=FakeLLM(), checkpointer=MemorySaver())
         config = {"configurable": {"thread_id": "thread-1"}}
 
+        # Off-topic small talk ("Tên tôi là An") is refused by design, so memory is checked in scope:
+        # a legal question, then "Nãy tôi hỏi gì" must list it from the same thread's memory.
         graph.invoke(
-            {"messages": [{"role": "user", "content": "Tên tôi là An"}], "request_filters": {}},
+            {"messages": [{"role": "user", "content": "Người môi giới bất động sản có những quyền gì?"}],
+             "request_filters": {}},
             config,
         )
         result = graph.invoke(
-            {"messages": [{"role": "user", "content": "Tôi đã nói tên tôi là gì?"}], "request_filters": {}},
+            {"messages": [{"role": "user", "content": "Nãy tôi hỏi gì"}], "request_filters": {}},
             config,
         )
 
-        assert "An" in result["generation"]
+        assert "Người môi giới bất động sản có những quyền gì?" in result["generation"]
+
+        other = graph.invoke(
+            {"messages": [{"role": "user", "content": "Nãy tôi hỏi gì"}], "request_filters": {}},
+            {"configurable": {"thread_id": "thread-2"}},
+        )
+        assert "Người môi giới" not in other["generation"]  # memory is per thread
