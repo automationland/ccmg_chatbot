@@ -77,7 +77,7 @@ class Settings(BaseSettings):
 
     # MongoDB Configuration
     mongodb_url: Optional[str] = None
-    mongodb_database: str = None
+    mongodb_database: Optional[str] = None
     mongodb_chat_collection: str = "chat_sessions"
     mongodb_timeout_ms: int = 5000
     mongodb_qa_collection: str = "qa_collection"

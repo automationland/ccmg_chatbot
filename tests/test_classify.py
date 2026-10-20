@@ -59,59 +59,38 @@ class TestClassifyLLMExtraction:
         assert result["search_params"]["law_id"] == "LCC2024"
         assert result["search_params"]["article_no"] == 1
 
+    # The classifier no longer asks the LLM for JSON (law_no, topic_keywords, "mcq"):
+    # article/clause/point/law come from regex, MCQs are "qa", and the LLM only answers one word.
+
     def test_full_lookup_params(self):
-        """LLM returns law_no + article + clause + point → all extracted."""
-        llm = _fake_llm(
-            '{"intent":"lookup","is_followup":false,"law_id":"LDD2024",'
-            '"law_no":"31/2024/QH15","article_no":124,"clause_no":3,"point_letter":"b"}'
-        )
-        fn = _build_classify_query(llm)
-        result = fn(_make_state(
-            "Luật số 31/2024/QH15 Điều 124 khoản 3 điểm b là gì?"
-        ))
+        """Article + clause + point + law are all extracted by regex, without the LLM."""
+        llm = MagicMock()
+        result = _build_classify_query(llm)(_make_state("Điều 124 khoản 3 điểm b Luật Đất đai 2024 là gì?"))
         assert result["query_type"] == "lookup"
-        assert result["search_params"]["law_id"] == "LDD2024"
-        assert result["search_params"]["law_no"] == "31/2024/QH15"
-        assert result["search_params"]["article_no"] == 124
-        assert result["search_params"]["clause_no"] == 3
-        assert result["search_params"]["point_letter"] == "b"
+        assert result["search_params"] == {"article_no": 124, "law_id": "LDD2024", "clause_no": 3, "point_letter": "b"}
+        llm.invoke.assert_not_called()
 
     def test_luat_dat_dai_lookup(self):
-        """'Luật Đất đai' → LDD2024, law_no extracted."""
-        llm = _fake_llm(
-            '{"intent":"lookup","is_followup":false,"law_id":"LDD2024",'
-            '"law_no":"31/2024/QH15","article_no":125,"clause_no":null,"point_letter":null}'
-        )
-        fn = _build_classify_query(llm)
-        result = fn(_make_state(
-            "Theo Luật số: 31/2024/QH15 – Luật Đất đai, Điều 125 quy định gì?"
-        ))
+        """'Luật Đất đai' anywhere in the question → LDD2024."""
+        result = _build_classify_query(MagicMock())(_make_state("Theo Luật Đất đai, Điều 125 quy định gì?"))
         assert result["query_type"] == "lookup"
-        assert result["search_params"]["law_no"] == "31/2024/QH15"
+        assert result["search_params"] == {"article_no": 125, "law_id": "LDD2024"}
 
     def test_concept_with_law_filter(self):
-        """Concept intent carries law_no filter."""
-        llm = _fake_llm(
-            '{"intent":"concept","is_followup":false,"law_id":"LNO2023",'
-            '"law_no":"27/2023/QH15","topic_keywords":"quyền sở hữu nhà ở"}'
-        )
-        fn = _build_classify_query(llm)
-        result = fn(_make_state("Quyền sở hữu nhà ở của cá nhân là gì?"))
+        """A legal concept question is answered by search, with no extra filters and no LLM call."""
+        llm = MagicMock()
+        result = _build_classify_query(llm)(_make_state("Quyền sở hữu nhà ở của cá nhân là gì?"))
         assert result["query_type"] == "concept"
-        assert result["search_params"]["law_id"] == "LNO2023"
-        assert result["search_params"]["law_no"] == "27/2023/QH15"
-        assert result["search_params"]["topic_keywords"] == "quyền sở hữu nhà ở"
+        assert result["search_params"] == {}
+        llm.invoke.assert_not_called()
 
     def test_mcq_carries_filters(self):
-        """MCQ intent carries law_id if recognized."""
-        llm = _fake_llm(
-            '{"intent":"mcq","is_followup":false,"law_id":"LKDBDS2023",'
-            '"topic_keywords":"chứng chỉ môi giới bất động sản"}'
-        )
-        fn = _build_classify_query(llm)
-        result = fn(_make_state("Câu 15: Điều kiện cấp chứng chỉ môi giới là gì?"))
-        assert result["query_type"] == "mcq"
-        assert result["search_params"]["law_id"] == "LKDBDS2023"
+        """A question with A/B/C/D options is routed to the exam-question (qa) branch."""
+        result = _build_classify_query(MagicMock())(_make_state(
+            "Câu 15: Điều kiện cấp chứng chỉ môi giới là gì? A. Đủ 18 tuổi B. Qua sát hạch "
+            "C. Có bằng đại học D. Có vốn 1 tỷ"
+        ))
+        assert result["query_type"] == "qa"
 
     def test_general_chat_no_params(self):
         """general_chat returns empty search_params."""
@@ -122,25 +101,28 @@ class TestClassifyLLMExtraction:
         assert result["search_params"] == {}
 
     def test_is_followup_true_when_flagged(self):
-        llm = _fake_llm('{"intent":"concept","is_followup":true}')
-        fn = _build_classify_query(llm)
-        result = fn(_make_state("Điều kiện thế nào?", messages=[
+        """A very short question after a previous turn ("Điều kiện thế nào?") is a follow-up."""
+        result = _build_classify_query(MagicMock())(_make_state("Điều kiện thế nào?", messages=[
             {"role": "user", "content": "Quyền sở hữu nhà ở?"},
             {"role": "assistant", "content": "..."},
             {"role": "user", "content": "Điều kiện thế nào?"},
         ]))
+        assert result["query_type"] == "concept"
         assert result["is_followup"] is True
 
     def test_is_followup_true_without_flag_when_history(self):
-        """With history + concept intent, is_followup defaults True even if LLM didn't set it."""
-        llm = _fake_llm('{"intent":"lookup","is_followup":false}')
-        fn = _build_classify_query(llm)
-        result = fn(_make_state("Điều 5 quy định gì?", messages=[
+        """An explicit article lookup stays a lookup even with history (it does not need context)."""
+        result = _build_classify_query(MagicMock())(_make_state("Điều 5 quy định gì?", messages=[
             {"role": "user", "content": "Quyền sở hữu nhà ở?"},
             {"role": "assistant", "content": "..."},
             {"role": "user", "content": "Điều 5 quy định gì?"},
         ]))
-        assert result["is_followup"] is True
+        assert result["query_type"] == "lookup"
+        assert result["search_params"] == {"article_no": 5}
+
+    def test_short_standalone_question_without_history_is_not_followup(self):
+        result = _build_classify_query(MagicMock())(_make_state("Điều kiện thế nào?"))
+        assert result.get("is_followup") is False
 
     def test_invalid_intent_defaults_to_concept(self):
         """LLM returns unknown intent → fallback to concept."""

@@ -35,7 +35,7 @@ from app.agents.helpers.constants import HISTORY_MAX_MESSAGES
 from app.agents.helpers.llm_utils import _content_text
 from app.agents.helpers.patterns import _FOLLOWUP_REF_PATTERNS, _HISTORY_RECALL_PATTERNS, _LEGAL_KEYWORDS
 from app.agents.llm_provider import build_llm
-from app.agents.nodes.classify_query import _fold_for_intent
+from app.agents.nodes.classify_query import _fold_for_intent, _is_short_vague
 from app.schemas.chat import DocumentChunk
 from app.services.answer_cache import AnswerCache, make_cache_key
 from app.services.chat_history_service import ChatHistoryService
@@ -58,6 +58,7 @@ def _is_standalone(query: str, history: list) -> bool:
         bool(_LEGAL_KEYWORDS.search(query))
         and not _FOLLOWUP_REF_PATTERNS.search(query)
         and not _HISTORY_RECALL_PATTERNS.search(_fold_for_intent(query))
+        and not _is_short_vague(query)
     )
 
 

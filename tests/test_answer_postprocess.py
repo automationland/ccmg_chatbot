@@ -48,33 +48,33 @@ def test_inserts_break_before_lex_style_header() -> None:
 def test_disclaimer_appended_for_mcq() -> None:
     raw = "**Đáp án đúng: [B]**\n\n**Giải thích:** B đúng."
     out = _append_disclaimer(raw, "mcq")
-    assert "QBroker AI" in out
+    assert "Q-Broker AI" in out
     assert out.endswith("không thay thế tư vấn của luật sư.")
 
 
 def test_disclaimer_appended_for_lookup() -> None:
     raw = "**Trả lời ngắn gọn:** Khái niệm bất động sản."
     out = _append_disclaimer(raw, "lookup")
-    assert "QBroker AI" in out
+    assert "Q-Broker AI" in out
     assert "không thay thế tư vấn của luật sư" in out
 
 
 def test_disclaimer_appended_for_concept() -> None:
     raw = "Bất động sản là..."
     out = _append_disclaimer(raw, "concept")
-    assert "QBroker AI" in out
+    assert "Q-Broker AI" in out
 
 
 def test_disclaimer_not_appended_for_greeting() -> None:
     raw = "Xin chào! Tôi là trợ lý CCMG."
     out = _append_disclaimer(raw, "greeting")
-    assert "QBroker AI" not in out
+    assert "Q-Broker AI" not in out
 
 
 def test_disclaimer_not_appended_for_general_chat() -> None:
     raw = "Xin lỗi, tôi chỉ hỗ trợ ôn thi CCMG."
     out = _append_disclaimer(raw, "general_chat")
-    assert "QBroker AI" not in out
+    assert "Q-Broker AI" not in out
 
 
 def test_disclaimer_not_duplicated_when_llm_added_it() -> None:
@@ -87,7 +87,8 @@ def test_disclaimer_not_duplicated_when_llm_added_it() -> None:
 def test_mcq_splits_answer_from_can_cu() -> None:
     raw = "**Đáp án đúng: [B]**Căn cứ pháp lý:**"
     out = _postprocess_generated_answer(raw, "mcq")
-    assert "[B]\n\n**Căn cứ pháp lý:**" in out
+    # both bolds stay valid markdown (the old expectation left "**Đáp án đúng: [B]" unclosed)
+    assert "**Đáp án đúng: [B]**\n\n**Căn cứ pháp lý:**" in out
 
 
 def test_mcq_splits_giai_thich_after_quote() -> None:
@@ -100,3 +101,18 @@ def test_mcq_splits_tai_sao_sai_after_explanation() -> None:
     raw = "Đáp án B khớp Điều 107.**Tại sao các đáp án khác sai:**\n- [A]:"
     out = _postprocess_generated_answer(raw, "mcq")
     assert "107.\n\n**Tại sao các đáp án khác sai:**" in out
+
+
+def test_new_disclaimer_not_duplicated() -> None:
+    raw = "Câu trả lời.\n\n---\n\nThông tin tham khảo từ Q-Broker AI, không thay thế tư vấn của luật sư."
+    assert _append_disclaimer(raw, "concept") == raw
+
+
+def test_icon_stays_attached_to_header() -> None:
+    raw = "Câu trả lời.\n\n📌 **Căn cứ pháp lý:**\n- Điều 9"
+    assert "📌 **Căn cứ pháp lý:**" in _postprocess_generated_answer(raw, "concept")
+
+
+def test_plain_header_after_list_gets_own_paragraph() -> None:
+    raw = "- Ý cuối cùng.**Căn cứ pháp lý:**\n- khoản 1, Điều 64"
+    assert "Ý cuối cùng.\n\n**Căn cứ pháp lý:**" in _postprocess_generated_answer(raw, "concept")

@@ -242,11 +242,12 @@ def _build_generate(llm: BaseChatModel):
                 query = f"{qa_query.question}\n\nCác phương án:\n{options_str}"
         docs = state.get("retrieved_docs", [])
         docs_relevant = state.get("docs_relevant", True)
-        # Grade threshold is only a weak relevance signal → still answer from weak context (except qa,
-        # whose answers are persisted as QARecords)
+        # Grade threshold is only a weak relevance signal → still answer from weak context, with a caveat.
+        # An exam question answered from weak context is not persisted as a QARecord (see below):
+        # refusing it outright left learners with no answer on ~8% of the eval set.
         weak_context = bool(docs) and not docs_relevant
 
-        if not docs or (weak_context and query_type == "qa"):
+        if not docs:
             logger.info("[generate] fallback triggered due to empty or irrelevant context")
             result = {"generation": "xin lỗi hiện tại tôi chưa có đủ dữ liệu để trả lời câu hỏi của bạn"}
             if query_type == "qa":
@@ -412,7 +413,9 @@ def _build_generate(llm: BaseChatModel):
         logger.info(f"[generate] qa_answer={qa_answer.dict()}")
 
         result = {"generation": answer, "qa_answer": qa_answer}
-        if query_type == "qa":
+        if query_type == "qa" and weak_context:
+            logger.info("[generate] qa answered from weak context → not persisted as QARecord")
+        elif query_type == "qa":
             qa_record = _build_qa_record(state, qa_answer)
             result["qa_record"] = qa_record
             
