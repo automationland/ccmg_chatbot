@@ -64,6 +64,9 @@ class _History:
     def ensure_session(self, session_id, user_id=None):
         return {"id": session_id or f"s{id(object())}"}
 
+    def get_messages(self, session_id):
+        return []
+
     def add_message(self, *args, **kwargs):
         pass
 
@@ -108,3 +111,43 @@ def test_land_price_answers_are_not_cached(monkeypatch):
     _ask(agent, "Giá đất đường Lê Lợi phường 1", "s1")
     _ask(agent, "Giá đất đường Lê Lợi phường 1", "s2")
     assert graph.invocations == 2
+
+
+# ─── Conversation memory restored after a restart ────────────────────────────
+
+class _PersistedHistory(_History):
+    def __init__(self, stored):
+        self.stored = stored
+
+    def get_messages(self, session_id):
+        return self.stored.get(session_id, [])
+
+
+def test_history_is_restored_from_storage_after_restart(monkeypatch):
+    stored = {"s1": [
+        {"role": "user", "content": "Người môi giới bất động sản có những quyền gì?"},
+        {"role": "assistant", "content": "Có 5 quyền..."},
+    ]}
+    graph = _Graph()  # empty RAM memory, as right after a restart
+    settings = SimpleNamespace(answer_cache_enabled=True, answer_cache_max_items=100, answer_cache_ttl_seconds=3600)
+    monkeypatch.setattr(legal_agent_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(legal_agent_module, "build_ccmg_graph", lambda **kw: graph)
+    agent = legal_agent_module.LegalAgent(llm=object(), chat_history_service=_PersistedHistory(stored), checkpointer=object())
+
+    _ask(agent, "Còn nghĩa vụ thì sao?", "s1")
+
+    contents = [getattr(m, "content", None) or m.get("content") for m in graph.memory["s1"]]
+    assert contents[:3] == ["Người môi giới bất động sản có những quyền gì?", "Có 5 quyền...", "Còn nghĩa vụ thì sao?"]
+
+
+def test_history_not_restored_when_memory_already_has_it(monkeypatch):
+    graph = _Graph()
+    graph.memory["s1"] = [{"role": "user", "content": "câu cũ trong RAM"}]
+    stored = {"s1": [{"role": "user", "content": "không được nạp lại"}]}
+    settings = SimpleNamespace(answer_cache_enabled=True, answer_cache_max_items=100, answer_cache_ttl_seconds=3600)
+    monkeypatch.setattr(legal_agent_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(legal_agent_module, "build_ccmg_graph", lambda **kw: graph)
+    agent = legal_agent_module.LegalAgent(llm=object(), chat_history_service=_PersistedHistory(stored), checkpointer=object())
+
+    _ask(agent, "Còn nghĩa vụ thì sao?", "s1")
+    assert all((getattr(m, "content", None) or m.get("content")) != "không được nạp lại" for m in graph.memory["s1"])

@@ -40,6 +40,9 @@ class _History:
     def ensure_session(self, session_id, user_id=None):
         return {"id": session_id or "new-session"}
 
+    def get_messages(self, session_id):
+        return []
+
     def add_message(self, *args, **kwargs):
         pass
 

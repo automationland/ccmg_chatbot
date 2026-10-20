@@ -31,6 +31,7 @@ from pymongo import MongoClient
 from app.config.settings import get_settings
 from app.core.exceptions import ChatProcessingError, ChatValidationError
 from app.agents.graph import build_ccmg_graph
+from app.agents.helpers.constants import HISTORY_MAX_MESSAGES
 from app.agents.helpers.llm_utils import _content_text
 from app.agents.helpers.patterns import _FOLLOWUP_REF_PATTERNS, _HISTORY_RECALL_PATTERNS, _LEGAL_KEYWORDS
 from app.agents.llm_provider import build_llm
@@ -119,19 +120,39 @@ class LegalAgent:
         user_id = getattr(request, "user_id", None)
         session = self.chat_history_service.ensure_session(getattr(request, "session_id", None), user_id=user_id)
         config = {"configurable": {"thread_id": session["id"]}}
+        history = await self._load_history(config, session["id"])
 
         cache_key = make_cache_key(request.query, getattr(request, "filters", None))
         cacheable = False
         cached = None
         if self.answer_cache is not None:
-            state = await asyncio.to_thread(self.graph.get_state, config)
-            cacheable = _is_standalone(request.query, state.values.get("messages", []))
+            cacheable = _is_standalone(request.query, history)
             cached = self.answer_cache.get(cache_key) if cacheable else None
 
         return {
             "user_id": user_id, "session_id": session["id"], "config": config,
             "cache_key": cache_key, "cacheable": cacheable, "cached": cached,
         }
+
+    async def _load_history(self, config: Dict[str, Any], session_id: str) -> list:
+        """
+        Conversation memory lives in RAM (MemorySaver: full checkpoints are too heavy for MongoDB),
+        so after a restart/deploy it is rebuilt from the last turns already saved in the chat history.
+        """
+        state = await asyncio.to_thread(self.graph.get_state, config)
+        messages = state.values.get("messages", [])
+        if messages:
+            return messages
+
+        restored = [
+            HumanMessage(content=m["content"]) if m["role"] == "user" else AIMessage(content=m["content"])
+            for m in self.chat_history_service.get_messages(session_id)[-HISTORY_MAX_MESSAGES:]
+            if m.get("role") in ("user", "assistant") and m.get("content")
+        ]
+        if restored:
+            await asyncio.to_thread(self.graph.update_state, config, {"messages": restored}, as_node="finalize")
+            logger.info(f"[history] restored {len(restored)} messages for session {session_id}")
+        return restored
 
     async def _serve_cached(self, ctx: Dict[str, Any], request: Any) -> Dict[str, Any]:
         logger.info(f"[answer_cache] hit | query='{request.query[:80]}'")

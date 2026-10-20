@@ -30,6 +30,12 @@ class FakeGraph:
             raise current
         return current
 
+    def get_state(self, config):
+        return SimpleNamespace(values={"messages": []})
+
+    def update_state(self, config, values, as_node=None):
+        pass
+
 
 class _FakeRepo:
     """In-memory repo for legal agent tests (no real MongoDB needed)."""
